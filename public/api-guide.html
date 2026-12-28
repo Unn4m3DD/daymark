@@ -1,0 +1,28 @@
+<!doctype html><meta charset="utf-8" /><meta
+  name="viewport"
+  content="width=device-width, initial-scale=1"
+/><title>Daymark REST API</title
+><style>
+  body {
+    background: #0d1016;
+    color: #edf3ff;
+    font: 16px/1.7 system-ui;
+    max-width: 780px;
+    margin: 6vh auto;
+    padding: 16px;
+  }
+  a {
+    color: #86b1ff;
+  }
+  pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font: inherit;
+  }</style
+><a href="/llms.txt">Plain text for assistants ↗</a>
+<pre></pre>
+<script>
+  fetch("/llms.txt")
+    .then((r) => r.text())
+    .then((t) => (document.querySelector("pre").textContent = t));
+</script>

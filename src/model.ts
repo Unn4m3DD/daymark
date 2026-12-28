@@ -1,0 +1,141 @@
+import { z } from "zod";
+import { format, addDays, startOfWeek, parseISO } from "date-fns";
+import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
+export const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+export const zone = "Europe/Lisbon";
+export const dateKey = (date: Date) =>
+  formatInTimeZone(date, zone, "yyyy-MM-dd");
+export const shift = (day: string, n: number) =>
+  format(addDays(parseISO(day), n), "yyyy-MM-dd");
+export const monday = (day: string) =>
+  format(startOfWeek(parseISO(day), { weekStartsOn: 1 }), "yyyy-MM-dd");
+export const weekday = (day: string) => days[(parseISO(day).getDay() + 6) % 7];
+export const clock = (n: number) =>
+  String(Math.floor(n / 60)).padStart(2, "0") +
+  ":" +
+  String(n % 60).padStart(2, "0");
+export const minute = (s: string) =>
+  Number(s.slice(0, 2)) * 60 + Number(s.slice(3));
+export const duration = (n: number) =>
+  [
+    Math.floor(n / 60) ? Math.floor(n / 60) + "h" : "",
+    n % 60 ? (n % 60) + "m" : "",
+  ]
+    .join(" ")
+    .trim() || "0m";
+export const nowMin = (n: Date) => minute(formatInTimeZone(n, zone, "HH:mm"));
+export const at = (d: string, t: number) =>
+  fromZonedTime(d + "T" + clock(t) + ":00", zone).getTime();
+export const validDate = (d: string) =>
+  /^\d{4}-\d\d-\d\d$/.test(d) && Number.isFinite(+parseISO(d));
+const label = z.string().trim().min(1).max(80);
+const id = z.string().regex(/^[a-zA-Z0-9_-]{1,60}$/);
+export const block = z
+  .strictObject({
+    id: id.default(() => crypto.randomUUID()),
+    title: label,
+    start: z.int().min(0).max(1439),
+    end: z.int().min(1).max(1440),
+    category: id.optional(),
+    notify: z.boolean().default(true),
+    status: z.enum(["confirmed", "changed", "skipped"]).optional(),
+  })
+  .refine((b) => b.start < b.end, "End must follow start");
+export type Block = z.infer<typeof block>;
+const list = z
+  .array(block)
+  .max(160)
+  .transform((bs) => bs.sort((a, b) => a.start - b.start))
+  .refine(
+    (bs) =>
+      bs.every((b, i) => !i || bs[i - 1].end <= b.start) &&
+      new Set(bs.map((b) => b.id)).size === bs.length,
+    "Blocks overlap or have duplicate IDs",
+  );
+const dates = z.record(z.string().refine(validDate), list);
+export const schema = z
+  .strictObject({
+    defaults: z.record(
+      z.string().refine((k) => days.includes(k)),
+      list,
+    ),
+    overrides: dates,
+    actual: dates,
+    categories: z
+      .array(
+        z.strictObject({
+          id,
+          name: label,
+          color: z.string().regex(/^#[0-9a-f]{6}$/i),
+        }),
+      )
+      .refine((cs) => new Set(cs.map((c) => c.id)).size === cs.length),
+    lead: z.int().min(0).max(120),
+    confirm: z.boolean(),
+  })
+  .refine(
+    (s) =>
+      [
+        ...Object.values(s.defaults),
+        ...Object.values(s.overrides),
+        ...Object.values(s.actual),
+      ]
+        .flat()
+        .every(
+          (b) => !b.category || s.categories.some((c) => c.id === b.category),
+        ),
+    "Unknown category",
+  );
+export type State = z.infer<typeof schema>;
+export const empty = (): State => ({
+  defaults: {},
+  overrides: {},
+  actual: {},
+  categories: [],
+  lead: 10,
+  confirm: true,
+});
+export const plan = (s: State, d: string) =>
+  s.overrides[d] ?? s.defaults[weekday(d)] ?? [];
+export function overlay(bs: Block[], b: Block) {
+  const result = bs.flatMap((a) =>
+    a.end <= b.start || a.start >= b.end
+      ? [a]
+      : [
+          ...(a.start < b.start ? [{ ...a, end: b.start }] : []),
+          ...(a.end > b.end
+            ? [
+                {
+                  ...a,
+                  start: b.end,
+                  id: a.start < b.start ? a.id + "-r" : a.id,
+                },
+              ]
+            : []),
+        ],
+  );
+  return [...result, b].sort((a, b) => a.start - b.start);
+}
+export function actual(s: State, d: string, until = 1440) {
+  return (s.actual[d] || [])
+    .reduce(overlay, plan(s, d))
+    .filter((b) => b.start < until)
+    .map((b) => ({ ...b, end: Math.min(b.end, until) }));
+}
+export function respond(s: State, d: string, b: Block, kind: string) {
+  if (kind === "extend") {
+    const prev = plan(s, d).find((a) => a.end === b.start);
+    if (!prev) throw Error("No adjacent block");
+    s.overrides[d] = overlay(plan(s, d), {
+      ...prev,
+      end: Math.min(b.end, b.start + 10),
+    });
+    s.overrides[d] = s.overrides[d].filter(
+      (a) => a.id !== prev.id || a.end > prev.end,
+    );
+  } else
+    s.actual[d] = overlay(s.actual[d] || [], {
+      ...b,
+      status: kind === "skip" ? "skipped" : "confirmed",
+    });
+}

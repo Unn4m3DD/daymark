@@ -1,0 +1,13 @@
+# Daymark REST API
+
+Base URL is the same origin. Use the user's secret UUIDv4 as Authorization: Bearer <uuid> on every request. Never echo, log or share it. No cookies, sign-up call or browser session required. Content-Type: application/json. All times are Lisbon local wall time. Monday starts the week.
+
+1. GET /api/state returns {rev,defaults,overrides,actual,categories,lead,confirm}. Save rev and send If-Match: "rev-number" on each write. On 409 or 412 read again and merge. Writes return the full updated state. PUT /api/state replaces the whole state. Preserve unrelated fields. Never replace the full state based on a partial read.
+2. GET /api/days/YYYY-MM-DD returns {date,rev,inherited,plan,actual}. Actual overlays logs on plan, including future assumptions. For elapsed reports clip at current Lisbon time and exclude skipped segments. No status means assumed. GET /api/actual/YYYY-MM-DD returns only explicit logs.
+3. GET or PUT /api/defaults/Mon (Mon Tue Wed Thu Fri Sat Sun) reads or replaces a weekday's block array. GET or PUT /api/defaults reads or replaces the full weekday map. For a permanent weekly schedule use defaults, not dates.
+4. PUT /api/days/YYYY-MM-DD takes the complete array of blocks for just this date. First read its resolved plan. [] makes a day off. DELETE /api/days/YYYY-MM-DD restores inheritance. Editing a template changes all dates without overrides, including past dates.
+5. GET or PUT /api/categories accepts an array of {"id":"work","name":"Work","color":"#4285ff"}. Create referenced categories first or use one atomic PUT /api/state. IDs use letters, digits, underscore or hyphen, max 60 characters.
+6. PUT /api/actual/YYYY-MM-DD replaces the raw log array. DELETE the same URL to clear logs. Use status confirmed, changed or skipped. Update by ID, preserving other entries.
+7. For defaults, overrides and actual, values are arrays of blocks. Required fields are title (1–80 characters), start and end (integer minutes since midnight, 0 <= start < end <= 1440). Split overnight blocks at midnight. Blocks in the same array cannot overlap. Optional fields are id (unique per array, generated if omitted), category (category ID), notify (default true), status (actual logs only). Example PUT body for one weekday:
+[{"title":"Writing","start":480,"end":540,"notify":true}]
+8. lead is the advance reminder in minutes (0–120, default 10). confirm enables a follow-up check after 5 minutes. To change either read and replace /api/state with If-Match. Push subscription is user-controlled in Settings.

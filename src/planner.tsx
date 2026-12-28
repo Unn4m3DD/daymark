@@ -1,0 +1,1142 @@
+import {
+  useEffect,
+  useState,
+  useRef,
+  type CSSProperties,
+  type PointerEvent,
+} from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { format, parseISO } from "date-fns";
+import * as Dialog from "@radix-ui/react-dialog";
+import {
+  Clock3,
+  CalendarDays,
+  ChartNoAxesColumn,
+  Settings,
+  Plus,
+  ChevronLeft,
+  ChevronRight,
+  Check,
+  Copy,
+  Trash2,
+  X,
+  Bell,
+  CalendarRange,
+  ArrowRight,
+  RotateCcw,
+  LogOut,
+  Download,
+  Sun,
+  Moon,
+} from "lucide-react";
+import {
+  plan,
+  actual,
+  days,
+  shift,
+  monday,
+  dateKey,
+  nowMin,
+  clock,
+  minute,
+  duration,
+  weekday,
+  overlay,
+  respond,
+  schema,
+  type State,
+  type Block,
+} from "./model";
+import { Logo, Theme } from "./brand";
+const tabs = [
+  ["today", "Today", Clock3],
+  ["week", "Calendar", CalendarDays],
+  ["routine", "Default week", CalendarRange],
+  ["reports", "Insights", ChartNoAxesColumn],
+  ["settings", "Settings", Settings],
+] as const;
+const nice = (day: string, pattern = "EEE, d MMM") =>
+  format(parseISO(day), pattern);
+const uid = () => crypto.randomUUID();
+const blue = "#548dff";
+type Edit = { d: string; original?: Block; b: Block; log: boolean };
+type Data = State & { rev: number };
+export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
+  const qc = useQueryClient();
+  const [now, tick] = useState(new Date()),
+    [chosen, choose] = useState(""),
+    [edit, setEdit] = useState<Edit>(),
+    [notice, say] = useState(""),
+    [fresh, show] = useState(false),
+    [busy, wait] = useState(false);
+  const [cat, setCat] = useState({ name: "", color: blue, id: "" });
+  const [snooze, delay] = useState(0);
+  const [compare, toggle] = useState(false);
+  const [prompt, promptAt] = useState(0);
+  const today = dateKey(now),
+    day = chosen || today,
+    min = nowMin(now),
+    week = monday(day);
+  const dates = days.map((_, i) => shift(week, i)),
+    isRoutine = tab === "routine";
+  const timeRef = useRef<HTMLDivElement>(null);
+  async function api(
+    path: string,
+    method = "GET",
+    body?: unknown,
+    rev?: number,
+  ) {
+    const r = await fetch("/api/" + path, {
+      method,
+      headers: {
+        Authorization: "Bearer " + uuid,
+        "Content-Type": "application/json",
+        ...(rev !== undefined ? { "If-Match": String(rev) } : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const val = await r.json();
+    if (!r.ok) throw Error(val.error || "Unable to save");
+    return val;
+  }
+  const q = useQuery<Data>({
+    queryKey: [uuid],
+    queryFn: () => api("state"),
+    refetchInterval: 20000,
+    retry: 1,
+  });
+  const devices = useQuery({
+    queryKey: [uuid, "push"],
+    queryFn: async () => ({
+      ...(await api("devices")),
+      enabled:
+        !!(await navigator.serviceWorker?.getRegistration())?.pushManager &&
+        !!(await (
+          await navigator.serviceWorker.ready
+        ).pushManager.getSubscription()),
+    }),
+    enabled: tab === "settings",
+  });
+  useEffect(() => {
+    const timer = setInterval(() => tick(new Date()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  useEffect(() => {
+    if (q.data) {
+      localStorage.daymark = uuid;
+      if (sessionStorage.fresh) {
+        show(true);
+        delete sessionStorage.fresh;
+      }
+    }
+  }, [!!q.data]);
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => say(""), 4500);
+    return () => clearTimeout(t);
+  }, [notice]);
+  useEffect(() => {
+    if (timeRef.current)
+      timeRef.current.scrollTop =
+        (tab === "today" && day === today ? Math.max(0, min - 90) : 360) * 1.25;
+  }, [tab, day, !!q.data, compare]);
+  if (q.isError && !q.data)
+    return (
+      <main className="loading">
+        {q.error.message}{" "}
+        <a href="/" onClick={() => delete localStorage.daymark}>
+          Sign In
+        </a>
+      </main>
+    );
+  if (!q.data)
+    return (
+      <main className="loading">
+        <Logo />
+        Loading your schedule…
+      </main>
+    );
+  const { rev, ...s } = q.data;
+  const color = (b: Block) =>
+    s.categories.find((c) => c.id === b.category)?.color || blue;
+  const tint = (b: Block) => ({ "--ink": color(b) }) as CSSProperties;
+  const blocks = (d: string, log = false) =>
+    log
+      ? s.actual[d] || []
+      : isRoutine
+        ? s.defaults[weekday(d)] || []
+        : plan(s, d);
+  async function save(change: (next: State) => void) {
+    if (busy) return false;
+    wait(true);
+    try {
+      const copy = structuredClone(s);
+      change(copy);
+      const parsed = schema.safeParse(copy);
+      if (!parsed.success) throw Error(parsed.error.issues[0].message);
+      const r = await api("state", "PUT", copy, rev);
+      qc.setQueryData([uuid], r);
+      setEdit(undefined);
+      return true;
+    } catch (e: any) {
+      say(e.message);
+      q.refetch();
+      return false;
+    } finally {
+      wait(false);
+    }
+  }
+  function put(next: State, d: string, log: boolean, bs: Block[]) {
+    if (log) next.actual[d] = bs;
+    else if (isRoutine) next.defaults[weekday(d)] = bs;
+    else next.overrides[d] = bs;
+  }
+  function open(d: string, start?: number, b?: Block, log = false) {
+    const bs = blocks(d, log);
+    let t = start ?? 480;
+    if (start === undefined) {
+      while (bs.some((a) => a.start < t + 60 && a.end > t) && t < 1380) t += 15;
+    }
+    const end = Math.min(
+      1440,
+      t + 60,
+      bs.find((a) => a.start > t)?.start ?? 1440,
+    );
+    setEdit({
+      d,
+      original: b,
+      b: b || {
+        id: uid(),
+        title: "",
+        start: t,
+        end,
+        notify: !log,
+        ...(log ? { status: "changed" } : {}),
+      },
+      log,
+    });
+  }
+  function commit({ original, d, b, log }: Edit, remove = false, target = d) {
+    return save((n) => {
+      const remaining = blocks(d, log).filter((a) => a.id !== original?.id);
+      put(n, d, log, remaining);
+      if (!remove)
+        put(
+          n,
+          target,
+          log,
+          log
+            ? overlay(remaining, b)
+            : [...(target === d ? remaining : blocks(target)), b],
+        );
+    });
+  }
+  function drag(
+    e: PointerEvent<HTMLButtonElement>,
+    d: string,
+    b: Block,
+    log: boolean,
+  ) {
+    if (e.button !== 0 || e.pointerType === "touch") return;
+    const el = e.currentTarget,
+      resize = (e.target as HTMLElement).tagName === "I",
+      x = e.clientX,
+      y = e.clientY;
+    let diff = 0,
+      dx = 0;
+    el.setPointerCapture(e.pointerId);
+    el.onpointermove = (ev) => {
+      diff = Math.round((ev.clientY - y) / 18.75) * 15;
+      dx =
+        resize || log || tab === "today" || compare
+          ? 0
+          : Math.min(
+              6 - dates.indexOf(d),
+              Math.max(
+                -dates.indexOf(d),
+                Math.round((ev.clientX - x) / el.offsetWidth),
+              ),
+            );
+      diff = Math.min(
+        1440 - b.end,
+        Math.max(resize ? 5 - (b.end - b.start) : -b.start, diff),
+      );
+      el.style.transform =
+        "translate(" + dx * 100 + "%," + (resize ? 0 : diff * 1.25) + "px)";
+      el.style.height = (b.end - b.start + (resize ? diff : 0)) * 1.25 + "px";
+    };
+    el.onpointerup = (ev) => {
+      el.onpointermove = null;
+      el.onpointerup = null;
+      el.style.transform = "";
+      el.style.height = (b.end - b.start) * 1.25 + "px";
+      if (diff || dx) {
+        el.dataset.drag = "1";
+        setTimeout(() => delete el.dataset.drag, 100);
+        commit(
+          {
+            d,
+            original: b,
+            log,
+            b: {
+              ...b,
+              start: b.start + (resize ? 0 : diff),
+              end: b.end + diff,
+            },
+          },
+          false,
+          shift(d, dx),
+        );
+      }
+    };
+  }
+  const current = plan(s, today).find((b) => b.start <= min && b.end > min);
+  const upcoming = Array.from({ length: 8 }, (_, i) => shift(today, i))
+    .flatMap((d) =>
+      plan(s, d)
+        .filter((b) => d !== today || b.start > min)
+        .map((b) => ({ d, b })),
+    )
+    .slice(0, 4);
+  const until = (d: string) => (d < today ? 1440 : d === today ? min : 0);
+  const logged =
+    current && s.actual[today]?.find((b) => b.start <= min && b.end > min);
+  const nextBlock = upcoming[0];
+  const inMinutes = nextBlock?.d === today ? nextBlock.b.start - min : Infinity;
+  const remaining = current ? (current.end - min) * 60 - now.getSeconds() : 0;
+  const link = (to: string, content: React.ReactNode) => (
+    <Link
+      to="/u/$uuid/$"
+      params={{ uuid, _splat: to }}
+      onClick={() => choose("")}
+    >
+      {content}
+    </Link>
+  );
+  function grid(ds: string[], both = false) {
+    const columns = ds.flatMap((d) =>
+      both
+        ? [
+            { d, log: false },
+            { d, log: true },
+          ]
+        : [{ d, log: false }],
+    );
+    return (
+      <div ref={timeRef} className="scroll">
+        <div
+          className="calendar"
+          style={{
+            gridTemplateColumns:
+              "54px repeat(" +
+              columns.length +
+              ",minmax(" +
+              (ds.length > 1 ? 118 : 106) +
+              "px,1fr))",
+          }}
+        >
+          <div className="calhead">Lisbon</div>
+          {columns.map(({ d, log }) => (
+            <div
+              key={d + log}
+              className={
+                "calhead " + (d === today && !isRoutine ? "highlight" : "")
+              }
+            >
+              {both
+                ? log
+                  ? "Actual"
+                  : "Planned"
+                : isRoutine
+                  ? weekday(d)
+                  : nice(d, "EEE d")}
+              {!isRoutine && !log && s.overrides[d] && (
+                <button
+                  title="Restore default"
+                  aria-label="Restore default"
+                  onClick={() =>
+                    confirm("Restore the default for " + d + "?") &&
+                    save((n) => {
+                      delete n.overrides[d];
+                    })
+                  }
+                >
+                  <RotateCcw />
+                </button>
+              )}
+              <button
+                aria-label={"Add " + d + (log ? " actual" : "")}
+                onClick={() => open(d, undefined, undefined, log)}
+              >
+                <Plus />
+              </button>
+            </div>
+          ))}
+          <div className="scale">
+            {Array.from({ length: 24 }, (_, i) => (
+              <span key={i}>{clock(i * 60)}</span>
+            ))}
+          </div>
+          {columns.map(({ d, log }) => (
+            <div
+              key={d + log}
+              className="lane"
+              onClick={(e) =>
+                open(
+                  d,
+                  Math.min(
+                    1425,
+                    Math.floor(
+                      (e.clientY -
+                        e.currentTarget.getBoundingClientRect().top) /
+                        18.75,
+                    ) * 15,
+                  ),
+                  undefined,
+                  log,
+                )
+              }
+            >
+              {(log ? actual(s, d, until(d)) : blocks(d)).map((a, i) => {
+                const b = log
+                  ? s.actual[d]?.find(
+                      (x) => x.start === a.start && x.id === a.id,
+                    )
+                  : a;
+                return (
+                  <button
+                    key={i}
+                    style={{
+                      ...tint(a),
+                      top: a.start * 1.25,
+                      height: (a.end - a.start) * 1.25,
+                    }}
+                    className={"event " + (log ? a.status || "assumed" : "")}
+                    title={
+                      clock(a.start) +
+                      "–" +
+                      clock(a.end) +
+                      " " +
+                      a.title +
+                      (log ? " · " + (a.status || "assumed") : "")
+                    }
+                    onPointerDown={(e) => b && drag(e, d, b, log)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (e.currentTarget.dataset.drag) return;
+                      if (b) open(d, 0, b, log);
+                      else
+                        setEdit({
+                          d,
+                          b: { ...a, id: uid(), status: "confirmed" },
+                          log: true,
+                        });
+                    }}
+                  >
+                    <b>{a.title}</b>
+                    {a.end - a.start >= 34 && (
+                      <small>
+                        {clock(a.start)} – {clock(a.end)}
+                      </small>
+                    )}
+                    {log && a.end - a.start > 50 && (
+                      <small>{a.status || "assumed"}</small>
+                    )}
+                    <i />
+                  </button>
+                );
+              })}
+              {d === today && !isRoutine && (
+                <div className="nowline" style={{ top: min * 1.25 }} />
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+  function reports() {
+    let total = 0,
+      confirmed = 0,
+      match = 0,
+      elapsed = 0,
+      assumed = 0;
+    const sums = new Map<
+      string,
+      { name: string; c: string; p: number; a: number }
+    >();
+    for (const d of dates) {
+      const add = (b: Block, k: "p" | "a") => {
+        const name =
+          s.categories.find((c) => c.id === b.category)?.name || b.title;
+        const item = sums.get(name) || { name, c: color(b), p: 0, a: 0 };
+        item[k] += b.end - b.start;
+        sums.set(name, item);
+      };
+      const planned = plan(s, d);
+      for (const b of planned) {
+        total += b.end - b.start;
+        elapsed += Math.max(0, Math.min(until(d), b.end) - b.start);
+        add(b, "p");
+      }
+      for (const b of actual(s, d, until(d))) {
+        if (b.status === "skipped") continue;
+        add(b, "a");
+        if (!b.status) {
+          assumed += b.end - b.start;
+          continue;
+        }
+        confirmed += b.end - b.start;
+        for (const a of planned)
+          if (a.title === b.title && a.category === b.category)
+            match += Math.max(
+              0,
+              Math.min(a.end, b.end) - Math.max(a.start, b.start),
+            );
+      }
+    }
+    return (
+      <>
+        <div className="stats">
+          {[
+            ["Planned", duration(total)],
+            ["Logged", duration(confirmed)],
+            ["Assumed", duration(assumed)],
+            [
+              "Verified on plan",
+              elapsed ? Math.round((match / elapsed) * 100) + "%" : "—",
+            ],
+          ].map(([k, v]) => (
+            <section key={k}>
+              {k}
+              <h2>{v}</h2>
+            </section>
+          ))}
+        </div>
+        <section>
+          <h2>Planned vs. actual</h2>
+          <p>
+            Actual includes assumed time through now. Verified on plan counts
+            only logged matches against elapsed planned minutes.
+          </p>
+          {Array.from(sums.values()).map(({ name, p, a, c }) => (
+            <div className="metric" key={name}>
+              <b>{name}</b>
+              <div>
+                {[p, a].map((n, i) => (
+                  <div
+                    key={i}
+                    style={{
+                      background: c,
+                      opacity: i ? 1 : 0.4,
+                      width: (100 * n) / Math.max(1, p, a) + "%",
+                    }}
+                  />
+                ))}
+              </div>
+              <span>
+                {duration(p)} / {duration(a)}
+              </span>
+            </div>
+          ))}
+        </section>
+      </>
+    );
+  }
+  async function pushToggle() {
+    try {
+      if (!devices.data?.publicKey || !("PushManager" in window))
+        throw Error(
+          "Push unavailable. On iPhone, install to Home Screen first.",
+        );
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted")
+        throw Error("Allow notifications in your browser settings.");
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.getSubscription();
+      if (sub) {
+        await api("devices", "DELETE", sub);
+        await sub.unsubscribe();
+      } else {
+        const next = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: devices.data.publicKey,
+        });
+        try {
+          await api("devices", "POST", next);
+        } catch (e) {
+          await next.unsubscribe();
+          throw e;
+        }
+      }
+      await devices.refetch();
+    } catch (e: any) {
+      say(e.message);
+    }
+  }
+  const hdr =
+    tab === "today"
+      ? nice(day, "EEEE, d MMMM")
+      : isRoutine
+        ? "Default week"
+        : tab === "settings"
+          ? "Settings"
+          : nice(week, "d MMM") + " – " + nice(dates[6], "d MMM yyyy");
+  return (
+    <div className="shell">
+      <aside>
+        <Logo />
+        <nav>
+          {tabs.map(([to, name, Icon]) => (
+            <div className={to === tab ? "active" : ""} key={to}>
+              {link(
+                to,
+                <>
+                  <Icon />
+                  {name}
+                </>,
+              )}
+            </div>
+          ))}
+        </nav>
+        <div className="bottom">
+          <Theme />
+          <span>Lisbon · {clock(min)}</span>
+        </div>
+      </aside>
+      <main className="workspace">
+        <header>
+          <div>
+            <small>{tabs.find((a) => a[0] === tab)?.[1]}</small>
+            <h1>{hdr}</h1>
+          </div>
+          {["week", "today", "reports"].includes(tab) && (
+            <div className="tools">
+              <button
+                aria-label="Previous"
+                onClick={() => choose(shift(day, tab === "today" ? -1 : -7))}
+              >
+                <ChevronLeft />
+              </button>
+              <button onClick={() => choose("")}>Today</button>
+              <button
+                aria-label="Next"
+                onClick={() => choose(shift(day, tab === "today" ? 1 : 7))}
+              >
+                <ChevronRight />
+              </button>
+            </div>
+          )}
+          {tab === "week" && (
+            <button className="outline" onClick={() => toggle(!compare)}>
+              {compare ? "Plan only" : "Compare"}
+            </button>
+          )}
+          {tab !== "settings" && tab !== "reports" && (
+            <button className="blue" onClick={() => open(day)}>
+              <Plus />
+              Add block
+            </button>
+          )}
+        </header>
+        {fresh && (
+          <section className="banner">
+            Save your private ID now. There’s no recovery.
+            <button
+              onClick={() => {
+                navigator.clipboard.writeText(uuid);
+                say("ID copied");
+              }}
+            >
+              <Copy />
+              Copy ID
+            </button>
+            <button onClick={() => show(false)}>
+              <X />
+            </button>
+          </section>
+        )}
+        {tab === "today" && (
+          <div className="today">
+            <div className="stack">
+              {day === today &&
+                nextBlock &&
+                inMinutes <= s.lead &&
+                nextBlock.b.notify &&
+                Date.now() > snooze &&
+                !s.actual[today]?.some((a) => a.id === nextBlock.b.id) && (
+                  <section>
+                    <small>In {inMinutes} min</small>
+                    <h2>{nextBlock.b.title}</h2>
+                    <div className="row" style={{ flexWrap: "wrap" }}>
+                      <button onClick={() => delay(Date.now() + 300000)}>
+                        Snooze 5m
+                      </button>
+                      <button
+                        onClick={() =>
+                          save((n) => respond(n, today, nextBlock.b, "skip"))
+                        }
+                      >
+                        Skip
+                      </button>
+                      {current?.end === nextBlock.b.start && (
+                        <button
+                          onClick={() =>
+                            save((n) =>
+                              respond(n, today, nextBlock.b, "extend"),
+                            )
+                          }
+                        >
+                          Extend current 10m
+                        </button>
+                      )}
+                    </div>
+                  </section>
+                )}
+              {day === today && (
+                <section className="live">
+                  <small>RIGHT NOW</small>
+                  <h2>
+                    {logged?.status === "skipped"
+                      ? "Skipped"
+                      : logged?.title || current?.title || "Open time"}
+                  </h2>
+                  {current ? (
+                    <>
+                      <p>
+                        {clock(current.start)} – {clock(current.end)}
+                      </p>
+                      <strong className="timer">
+                        {clock(Math.floor(remaining / 60))}:
+                        {String(remaining % 60).padStart(2, "0")}
+                      </strong>
+                      <progress
+                        value={
+                          1 - remaining / ((current.end - current.start) * 60)
+                        }
+                        max="1"
+                      />
+                      {!logged &&
+                        s.confirm &&
+                        min - current.start >= 5 &&
+                        Date.now() > prompt && (
+                          <div className="ask">
+                            Still on plan?{" "}
+                            <button
+                              onClick={() => promptAt(Date.now() + 300000)}
+                            >
+                              Ask in 5 min
+                            </button>
+                          </div>
+                        )}
+                      <div className="row">
+                        <button
+                          className="blue"
+                          onClick={() =>
+                            save((n) => respond(n, today, current, "confirm"))
+                          }
+                        >
+                          <Check />
+                          {logged?.status === "confirmed"
+                            ? "Confirmed"
+                            : "Confirm"}
+                        </button>
+                        <button
+                          className="outline"
+                          onClick={() =>
+                            save((n) => respond(n, today, current, "skip"))
+                          }
+                        >
+                          Skip
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <p>
+                      {upcoming.length
+                        ? "Your next block starts " +
+                          nice(upcoming[0].d) +
+                          " at " +
+                          clock(upcoming[0].b.start) +
+                          "."
+                        : "Add a block here or build your " + ""}
+                      {!upcoming.length && link("routine", "default week.")}
+                    </p>
+                  )}
+                  <button
+                    className="outline"
+                    onClick={() => open(today, min, undefined, true)}
+                  >
+                    <Plus />
+                    Log actual activity
+                  </button>
+                </section>
+              )}
+              <section>
+                <h2>{day === today ? "Up next" : "Day plan"}</h2>
+                {(day === today
+                  ? upcoming
+                  : plan(s, day).map((b) => ({ b, d: day }))
+                ).map(({ b, d }) => (
+                  <button
+                    key={d + b.id}
+                    className="next"
+                    style={tint(b)}
+                    onClick={() => open(d, 0, b)}
+                  >
+                    <span>
+                      {b.title}
+                      <small>
+                        {nice(d)} · {clock(b.start)}
+                      </small>
+                    </span>
+                    {duration(b.end - b.start)}
+                  </button>
+                ))}
+                {!plan(s, day).length && <p>No blocks planned for this day.</p>}
+              </section>
+              <small>
+                Striped blocks are assumed. Tap one to confirm or correct it.
+              </small>
+            </div>
+            {grid([day], true)}
+          </div>
+        )}
+        {isRoutine && (
+          <p>
+            Changes apply to every matching weekday unless the date has its own
+            edits. Click an empty slot to start.
+          </p>
+        )}
+        {(isRoutine || tab === "week") && grid(dates, compare && !isRoutine)}
+        {tab === "reports" && reports()}
+        {tab === "settings" && (
+          <div className="stack settings">
+            <section>
+              <h2>Categories</h2>
+              {s.categories.map((c) => (
+                <div className="row" key={c.id}>
+                  <button onClick={() => setCat(c)}>
+                    <span className="dot" style={{ background: c.color }} />
+                    {c.name}
+                  </button>
+                  <button
+                    aria-label="Delete category"
+                    onClick={() =>
+                      confirm("Remove this category from every block?") &&
+                      save((n) => {
+                        n.categories = n.categories.filter(
+                          (a) => a.id !== c.id,
+                        );
+                        for (const map of [n.defaults, n.overrides, n.actual])
+                          for (const b of Object.values(map).flat())
+                            if (b.category === c.id) delete b.category;
+                      })
+                    }
+                  >
+                    <Trash2 />
+                  </button>
+                </div>
+              ))}
+              <form
+                className="row"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (
+                    await save((n) => {
+                      n.categories = [
+                        ...n.categories.filter((c) => c.id !== cat.id),
+                        { ...cat, id: cat.id || uid() },
+                      ];
+                    })
+                  )
+                    setCat({ name: "", color: blue, id: "" });
+                }}
+              >
+                <input
+                  aria-label="Category colour"
+                  type="color"
+                  value={cat.color}
+                  onChange={(e) => setCat({ ...cat, color: e.target.value })}
+                />
+                <input
+                  aria-label="Category name"
+                  placeholder="Category name"
+                  required
+                  value={cat.name}
+                  onChange={(e) => setCat({ ...cat, name: e.target.value })}
+                />
+                <button className="blue">{cat.id ? "Update" : "Add"}</button>
+              </form>
+            </section>
+            <section>
+              <h2>Reminders</h2>
+              <p>
+                All subscribed devices · {devices.data?.count || 0} connected
+              </p>
+              <label>
+                Minutes before each block
+                <input
+                  key={s.lead}
+                  type="number"
+                  defaultValue={s.lead}
+                  min={0}
+                  max={120}
+                  onBlur={(e) =>
+                    save((n) => {
+                      n.lead = +e.target.value;
+                    })
+                  }
+                />
+              </label>
+              <label className="row">
+                <input
+                  type="checkbox"
+                  checked={s.confirm}
+                  onChange={() =>
+                    save((n) => {
+                      n.confirm = !n.confirm;
+                    })
+                  }
+                />
+                Ask whether I’m on track after 5 minutes
+              </label>
+              <button className="outline" onClick={pushToggle}>
+                <Bell />
+                {devices.data?.enabled
+                  ? "Disable on this device"
+                  : "Enable on this device"}
+              </button>
+              {devices.data?.enabled && (
+                <button
+                  onClick={async () => {
+                    try {
+                      const result = await api("test-push", "POST", {});
+                      say("Test sent to " + result.sent + " devices");
+                    } catch (e: any) {
+                      say(e.message);
+                    }
+                  }}
+                >
+                  Send test notification
+                </button>
+              )}
+              <p>
+                On iPhone, use Add to Home Screen first. Dismissal sync depends
+                on browser support.
+              </p>
+            </section>
+            <section>
+              <h2>Account</h2>
+              <p>
+                Your private ID and planner URL grant full access. Keep both
+                private.
+              </p>
+              <div className="row">
+                <button
+                  onClick={() => {
+                    navigator.clipboard.writeText(uuid);
+                    say("ID copied");
+                  }}
+                >
+                  <Copy />
+                  Copy ID
+                </button>
+                <a href="/api-guide.html" target="_blank" rel="noreferrer">
+                  REST API ↗
+                </a>
+                <a
+                  href={
+                    "data:application/json;charset=utf-8," +
+                    encodeURIComponent(JSON.stringify(q.data, null, 2))
+                  }
+                  download="daymark.json"
+                >
+                  <Download />
+                  Export
+                </a>
+                <Theme />
+                <button
+                  onClick={async () => {
+                    if (devices.data?.enabled) await pushToggle();
+                    delete localStorage.daymark;
+                    location.replace("/");
+                  }}
+                >
+                  <LogOut />
+                  Sign out
+                </button>
+              </div>
+            </section>
+          </div>
+        )}
+      </main>
+      <Dialog.Root open={!!edit} onOpenChange={(v) => !v && setEdit(undefined)}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="veil" />
+          {edit && (
+            <Dialog.Content className="dialog" aria-describedby={undefined}>
+              <Dialog.Title>
+                {edit.original ? "Edit" : "Add"}{" "}
+                {edit.log ? "actual activity" : "block"}
+              </Dialog.Title>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  commit(edit);
+                }}
+              >
+                <label>
+                  Activity
+                  <input
+                    required
+                    maxLength={80}
+                    value={edit.b.title}
+                    placeholder="What are you doing?"
+                    onChange={(e) =>
+                      setEdit({
+                        ...edit,
+                        b: { ...edit.b, title: e.target.value },
+                      })
+                    }
+                  />
+                </label>
+                <label>
+                  {isRoutine ? "Default weekday" : "Date"}
+                  {isRoutine ? (
+                    <select
+                      value={weekday(edit.d)}
+                      disabled={!!edit.original}
+                      onChange={(e) =>
+                        setEdit({
+                          ...edit,
+                          d: dates[days.indexOf(e.target.value)],
+                        })
+                      }
+                    >
+                      {days.map((d) => (
+                        <option key={d}>{d}</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="date"
+                      disabled={!!edit.original}
+                      value={edit.d}
+                      required
+                      onChange={(e) =>
+                        e.target.value &&
+                        setEdit({ ...edit, d: e.target.value })
+                      }
+                    />
+                  )}
+                </label>
+                <div className="row">
+                  {(["start", "end"] as const).map((k) => (
+                    <label key={k}>
+                      {k === "start" ? "Start" : "End"}
+                      <input
+                        type="time"
+                        required
+                        value={clock(edit.b[k] % 1440)}
+                        onChange={(e) => {
+                          if (e.target.value)
+                            setEdit({
+                              ...edit,
+                              b: {
+                                ...edit.b,
+                                [k]:
+                                  minute(e.target.value) ||
+                                  (k === "end" ? 1440 : 0),
+                              },
+                            });
+                        }}
+                      />
+                    </label>
+                  ))}
+                </div>
+                <label>
+                  Category
+                  <select
+                    value={edit.b.category || ""}
+                    onChange={(e) =>
+                      setEdit({
+                        ...edit,
+                        b: { ...edit.b, category: e.target.value || undefined },
+                      })
+                    }
+                  >
+                    <option value="">Uncategorized</option>
+                    {s.categories.map((c) => (
+                      <option value={c.id} key={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {edit.log ? (
+                  <label>
+                    Tracking
+                    <select
+                      value={edit.b.status}
+                      onChange={(e) =>
+                        setEdit({
+                          ...edit,
+                          b: {
+                            ...edit.b,
+                            status: e.target.value as Block["status"],
+                          },
+                        })
+                      }
+                    >
+                      {["confirmed", "changed", "skipped"].map((v) => (
+                        <option key={v}>{v}</option>
+                      ))}
+                    </select>
+                  </label>
+                ) : (
+                  <label className="row">
+                    <input
+                      type="checkbox"
+                      checked={edit.b.notify}
+                      onChange={() =>
+                        setEdit({
+                          ...edit,
+                          b: { ...edit.b, notify: !edit.b.notify },
+                        })
+                      }
+                    />
+                    Notify me
+                  </label>
+                )}
+                <div className="row">
+                  {edit.original && (
+                    <button
+                      type="button"
+                      aria-label="Delete block"
+                      onClick={() => commit(edit, true)}
+                    >
+                      <Trash2 />
+                    </button>
+                  )}
+                  <Dialog.Close asChild>
+                    <button type="button">Cancel</button>
+                  </Dialog.Close>
+                  <button className="blue" disabled={busy}>
+                    Save
+                  </button>
+                </div>
+              </form>
+            </Dialog.Content>
+          )}
+        </Dialog.Portal>
+      </Dialog.Root>
+      {notice && (
+        <div role="alert" className="toast">
+          {notice}
+        </div>
+      )}
+    </div>
+  );
+}

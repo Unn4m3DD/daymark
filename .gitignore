@@ -1,0 +1,9 @@
+node_modules
+.env*
+!.env.example
+.vercel
+.output
+dist
+.tanstack
+*.db*
+.nitro
