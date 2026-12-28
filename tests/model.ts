@@ -7,7 +7,7 @@ import {
   respond,
   empty,
   at,
-  overlay,
+  placeMovedBlock,
 } from "../src/model";
 const d = "2027-01-04";
 const a = { id: "a", title: "Gym", start: 740, end: 800, notify: true };
@@ -124,4 +124,46 @@ test("Lisbon cutoff includes exact minute and rolls through midnight", () => {
     trackingStart("2027-07-07", Date.parse("2027-07-07T22:59:01Z")),
     1440,
   );
+});
+
+test("moving or resizing joins either end and keeps the first reminder", () => {
+  const right = { ...a, id: "right", start: 800, end: 845, notify: false };
+  for (const [existing, incoming] of [
+    [a, right],
+    [right, a],
+  ]) {
+    assert.deepEqual(placeMovedBlock([existing], incoming), [
+      { ...a, end: 845 },
+    ]);
+  }
+  assert.deepEqual(placeMovedBlock([right], { ...a, end: 815 }), [
+    { ...a, end: 845 },
+  ]);
+});
+test("bridging a gap merges the chain without merging unrelated blocks", () => {
+  const right = { ...a, id: "right", start: 820, end: 850 };
+  const bridge = { ...a, id: "bridge", start: 800, end: 820 };
+  const one = { ...b, start: 860, end: 900 },
+    two = { ...b, id: "two", start: 900, end: 940 };
+  assert.deepEqual(placeMovedBlock([a, right, one, two], bridge), [
+    { ...a, end: 850 },
+    one,
+    two,
+  ]);
+});
+test("different activities, categories, statuses and gaps stay separate", () => {
+  for (const next of [
+    b,
+    { ...b, title: a.title, category: "other" },
+    { ...b, title: a.title, status: "confirmed" as const },
+    { ...b, title: a.title, start: 801 },
+  ]) {
+    assert.deepEqual(placeMovedBlock([a], next), [a, next]);
+  }
+});
+test("resizing over an intervening block rejoins the split pieces", () => {
+  const split = placeMovedBlock([a], { ...b, start: 755, end: 770 });
+  assert.deepEqual(placeMovedBlock(split.slice(1), { ...split[0], end: 770 }), [
+    a,
+  ]);
 });

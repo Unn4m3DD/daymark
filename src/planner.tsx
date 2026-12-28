@@ -32,6 +32,7 @@ import {
 } from "lucide-react";
 import {
   plan,
+  placeMovedBlock,
   actual,
   trackingStart,
   clip,
@@ -254,7 +255,19 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
           target !== d && destination.some((a) => a.id === b.id)
             ? { ...b, id: uid() }
             : b;
-        put(n, target, log, [...destination, incoming]);
+        const moved =
+          original &&
+          (target !== d ||
+            original.start !== incoming.start ||
+            original.end !== incoming.end);
+        put(
+          n,
+          target,
+          log,
+          moved
+            ? placeMovedBlock(destination, incoming)
+            : [...destination, incoming],
+        );
       }
     });
   }

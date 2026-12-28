@@ -122,6 +122,33 @@ function fragmentId(id: string, start: number, reserved: Set<string>) {
 export function overlay(bs: Block[], b: Block) {
   return insertBlock(bs, b, new Set([...bs.map((a) => a.id), b.id]));
 }
+// Only coalesce the chain touched by this gesture. Unrelated adjacent
+// blocks can be intentional (for example, two separate reminders).
+export function placeMovedBlock(destination: Block[], incoming: Block) {
+  const ordered = overlay(destination, incoming);
+  const index = ordered.indexOf(incoming);
+  const matches = (a: Block) =>
+    a.title === incoming.title &&
+    a.category === incoming.category &&
+    a.status === incoming.status;
+  let first = index,
+    last = index;
+  while (
+    first > 0 &&
+    ordered[first - 1].end === ordered[first].start &&
+    matches(ordered[first - 1])
+  )
+    first--;
+  while (
+    last + 1 < ordered.length &&
+    ordered[last].end === ordered[last + 1].start &&
+    matches(ordered[last + 1])
+  )
+    last++;
+  if (first === last) return ordered;
+  const merged = { ...ordered[first], end: ordered[last].end };
+  return [...ordered.slice(0, first), merged, ...ordered.slice(last + 1)];
+}
 function insertBlock(bs: Block[], b: Block, reserved: Set<string>) {
   const result = bs.flatMap((a) =>
     a.end <= b.start || a.start >= b.end
