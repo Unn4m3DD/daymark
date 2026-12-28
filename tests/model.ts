@@ -167,3 +167,12 @@ test("resizing over an intervening block rejoins the split pieces", () => {
     a,
   ]);
 });
+
+import { resizeBoundary } from "../src/model";
+test("moving a shared boundary leaves both tasks at least one minute", () => {
+  assert.equal(resizeBoundary(a, b, 780), 780);
+  assert.equal(resizeBoundary(a, b, 807), 807);
+  assert.equal(resizeBoundary(a, b, 830), 814);
+  assert.equal(resizeBoundary(a, b, 700), 741);
+  assert.equal(resizeBoundary(a, undefined, 1500), 1440);
+});

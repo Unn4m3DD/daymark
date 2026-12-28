@@ -2,6 +2,7 @@ import {
   useEffect,
   useState,
   useRef,
+  type ReactElement,
   type CSSProperties,
   type PointerEvent,
 } from "react";
@@ -33,6 +34,7 @@ import {
 import {
   plan,
   placeMovedBlock,
+  resizeBoundary,
   actual,
   trackingStart,
   clip,
@@ -57,6 +59,7 @@ import {
   LeadPicker,
 } from "./pickers";
 import { Switch } from "./ui/switch";
+import { ActivityMenu } from "./activity-menu";
 import { Logo, Theme } from "./brand";
 const tabs = [
   ["today", "Today", Clock3],
@@ -95,6 +98,7 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
     week = monday(day);
   const dates = days.map((_, i) => shift(week, i)),
     isRoutine = tab === "routine";
+  const previewRef = useRef<HTMLOutputElement>(null);
   const timeRef = useRef<HTMLDivElement>(null);
   async function api(
     path: string,
@@ -278,15 +282,51 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
     log: boolean,
   ) {
     if (e.button !== 0 || e.pointerType === "touch") return;
-    const el = e.currentTarget,
-      resize = (e.target as HTMLElement).tagName === "I",
+    const handle: HTMLButtonElement = e.currentTarget;
+    const list = blocks(d, log);
+    const top = (e.target as HTMLElement).classList.contains("resize-top");
+    const previous = top ? list.find((a) => a.end === b.start) : undefined;
+    const el = previous
+      ? (handle.previousElementSibling as HTMLButtonElement)
+      : handle;
+    if (!el) return;
+    if (previous) b = previous;
+    const freeTop = top && !previous;
+    const resize = top || (e.target as HTMLElement).tagName === "I",
       x = e.clientX,
       y = e.clientY;
+    const adjacent =
+      resize && !freeTop ? list.find((a) => a.start === b.end) : undefined;
+    const neighbor = adjacent
+      ? (el.nextElementSibling as HTMLElement | null)
+      : null;
+    const second = neighbor?.classList.contains("event") ? neighbor : null;
+    const secondLabel = second?.querySelector("small");
+    const oldSecondLabel = secondLabel?.textContent;
+    const secondTop = second?.style.top,
+      secondHeight = second?.style.height;
+    const preview = previewRef.current!;
+    const scroller = timeRef.current!;
+    const initialScroll = scroller.scrollTop;
+    const initialHeight = el.style.height;
+    const durationLabel = el.querySelector("small");
+    const initialLabel = durationLabel?.textContent;
+    const events = new AbortController();
+    const { signal } = events;
     let diff = 0,
-      dx = 0;
-    el.setPointerCapture(e.pointerId);
-    el.onpointermove = (ev) => {
-      diff = Math.round((ev.clientY - y) / 18.75) * 15;
+      dx = 0,
+      lastX = x,
+      lastY = y,
+      ctrl = e.ctrlKey,
+      shiftKey = e.shiftKey;
+    const update = () => {
+      if (!el.isConnected) {
+        finish(false);
+        return;
+      }
+      const step = ctrl ? 1 : shiftKey ? 5 : 15;
+      const minutes = (lastY - y + scroller.scrollTop - initialScroll) / 1.25;
+      diff = Math.round(minutes / step) * step;
       dx =
         resize || log || tab === "today" || compare
           ? 0
@@ -294,25 +334,111 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
               6 - dates.indexOf(d),
               Math.max(
                 -dates.indexOf(d),
-                Math.round((ev.clientX - x) / el.offsetWidth),
+                Math.round((lastX - x) / el.offsetWidth),
               ),
             );
-      diff = Math.min(
-        1440 - b.end,
-        Math.max(resize ? 5 - (b.end - b.start) : -b.start, diff),
-      );
+      diff = freeTop
+        ? Math.min(
+            b.end - b.start - 1,
+            Math.max((log ? from(d) : 0) - b.start, diff),
+          )
+        : resize
+          ? resizeBoundary(b, adjacent, b.end + diff) - b.end
+          : Math.min(1440 - b.end, Math.max(-b.start, diff));
+      const start = b.start + (resize && !freeTop ? 0 : diff),
+        end = b.end + (freeTop ? 0 : diff);
+      const range = clock(start) + "–" + clock(end);
       el.style.transform =
-        "translate(" + dx * 100 + "%," + (resize ? 0 : diff * 1.25) + "px)";
-      el.style.height = (b.end - b.start + (resize ? diff : 0)) * 1.25 + "px";
+        "translate(" +
+        dx * 100 +
+        "%," +
+        (resize && !freeTop ? 0 : diff * 1.25) +
+        "px)";
+      el.style.height = (end - start) * 1.25 + "px";
+      el.dataset.preview = freeTop ? "top" : resize ? "resize" : "move";
+      if (durationLabel) durationLabel.textContent = range;
+      if (second && adjacent) {
+        second.style.top = end * 1.25 + "px";
+        second.style.height = (adjacent.end - end) * 1.25 + "px";
+        second.dataset.preview = "neighbor";
+        if (secondLabel)
+          secondLabel.textContent = clock(end) + "–" + clock(adjacent.end);
+      }
+      const rect = el.getBoundingClientRect();
+      preview.hidden = false;
+      preview.textContent =
+        range +
+        " · " +
+        duration(end - start) +
+        (adjacent
+          ? "\n" +
+            clock(end) +
+            "–" +
+            clock(adjacent.end) +
+            " · " +
+            duration(adjacent.end - end)
+          : "") +
+        " · " +
+        step +
+        " min step";
+      const left =
+        rect.right + 10 + preview.offsetWidth < window.innerWidth
+          ? rect.right + 10
+          : rect.left - preview.offsetWidth - 10;
+      preview.style.left =
+        Math.max(
+          6,
+          Math.min(left, window.innerWidth - preview.offsetWidth - 6),
+        ) + "px";
+      const top =
+        (freeTop ? rect.top : rect.bottom) -
+        (left < 6 ? preview.offsetHeight + 10 : preview.offsetHeight / 2);
+      preview.style.top =
+        Math.max(
+          6,
+          Math.min(top, window.innerHeight - preview.offsetHeight - 6),
+        ) + "px";
     };
-    el.onpointerup = (ev) => {
-      el.onpointermove = null;
-      el.onpointerup = null;
+    function finish(apply: boolean) {
+      events.abort();
+      preview.hidden = true;
+      delete el.dataset.preview;
       el.style.transform = "";
-      el.style.height = (b.end - b.start) * 1.25 + "px";
-      if (diff || dx) {
-        el.dataset.drag = "1";
-        setTimeout(() => delete el.dataset.drag, 100);
+      el.style.height = initialHeight;
+      if (durationLabel && initialLabel)
+        durationLabel.textContent = initialLabel;
+      if (second) {
+        second.style.top = secondTop!;
+        second.style.height = secondHeight!;
+        delete second.dataset.preview;
+        if (secondLabel && oldSecondLabel)
+          secondLabel.textContent = oldSecondLabel;
+      }
+      if (handle.hasPointerCapture(e.pointerId))
+        handle.releasePointerCapture(e.pointerId);
+      if (!apply || diff || dx) {
+        handle.dataset.drag = "1";
+        setTimeout(() => delete handle.dataset.drag, 120);
+      }
+      if (apply && (diff || dx)) {
+        if (adjacent) {
+          const boundary = b.end + diff;
+          save((n) =>
+            put(
+              n,
+              d,
+              log,
+              list.map((a) =>
+                a.id === b.id
+                  ? { ...a, end: boundary }
+                  : a.id === adjacent.id
+                    ? { ...a, start: boundary }
+                    : a,
+              ),
+            ),
+          );
+          return;
+        }
         commit(
           {
             d,
@@ -320,15 +446,48 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
             log,
             b: {
               ...b,
-              start: b.start + (resize ? 0 : diff),
-              end: b.end + diff,
+              start: b.start + (resize && !freeTop ? 0 : diff),
+              end: b.end + (freeTop ? 0 : diff),
             },
           },
           false,
           shift(d, dx),
         );
       }
+    }
+    const key = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        finish(false);
+        return;
+      }
+      if (ev.key === "Control" || ev.key === "Shift") {
+        ctrl = ev.ctrlKey;
+        shiftKey = ev.shiftKey;
+        update();
+      }
     };
+    handle.setPointerCapture(e.pointerId);
+    handle.addEventListener(
+      "pointermove",
+      (ev) => {
+        lastX = ev.clientX;
+        lastY = ev.clientY;
+        ctrl = ev.ctrlKey;
+        shiftKey = ev.shiftKey;
+        update();
+      },
+      { signal },
+    );
+    handle.addEventListener("pointerup", () => finish(true), { signal });
+    handle.addEventListener("lostpointercapture", () => finish(false), {
+      signal,
+    });
+    handle.addEventListener("pointercancel", () => finish(false), { signal });
+    window.addEventListener("blur", () => finish(false), { signal });
+    window.addEventListener("keydown", key, { signal });
+    window.addEventListener("keyup", key, { signal });
+    scroller.addEventListener("scroll", update, { signal });
+    if (resize) update();
   }
   const current = plan(s, today).find((b) => b.start <= min && b.end > min);
   const upcoming = Array.from({ length: 8 }, (_, i) => shift(today, i))
@@ -353,6 +512,100 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
       {content}
     </Link>
   );
+  function activityMenu(
+    child: ReactElement,
+    d: string,
+    visible: Block,
+    original: Block | undefined,
+    log: boolean,
+    timeline = true,
+  ) {
+    const b = original ?? visible;
+    const editActivity = () =>
+      original
+        ? open(d, 0, original, log)
+        : setEdit({
+            d,
+            log,
+            b: { ...visible, id: uid(), status: "confirmed" },
+          });
+    const change = (updated: Block) => commit({ d, log, original, b: updated });
+    return (
+      <ActivityMenu
+        key={d + "-" + visible.id + "-" + visible.start}
+        block={b}
+        timeline={timeline}
+        log={log}
+        edit={editActivity}
+        duplicate={
+          log
+            ? undefined
+            : () => {
+                const length = b.end - b.start;
+                const start =
+                  b.end + length <= 1440
+                    ? b.end
+                    : Math.max(0, b.start - length);
+                setEdit({
+                  d,
+                  log: false,
+                  b: { ...b, id: uid(), start, end: start + length },
+                });
+              }
+        }
+        split={
+          original
+            ? (at) =>
+                save((n) =>
+                  put(
+                    n,
+                    d,
+                    log,
+                    blocks(d, log).flatMap((a) =>
+                      a.id !== b.id
+                        ? [a]
+                        : [
+                            { ...a, end: at },
+                            { ...a, id: uid(), start: at },
+                          ],
+                    ),
+                  ),
+                )
+            : undefined
+        }
+        toggleReminder={
+          log ? undefined : () => change({ ...b, notify: !b.notify })
+        }
+        track={
+          log
+            ? (status) => change({ ...b, id: original?.id ?? uid(), status })
+            : undefined
+        }
+        remove={
+          original
+            ? () => {
+                if (
+                  confirm(
+                    log
+                      ? "Remove this log and return to assumed time?"
+                      : isRoutine
+                        ? "Delete “" +
+                          b.title +
+                          "” from the default " +
+                          nice(d, "EEEE") +
+                          " schedule?"
+                        : "Delete “" + b.title + "” for " + nice(d) + "?",
+                  )
+                )
+                  commit({ d, b, original, log }, true);
+              }
+            : undefined
+        }
+      >
+        {child}
+      </ActivityMenu>
+    );
+  }
   function grid(ds: string[], both = false) {
     const columns = ds.flatMap((d) =>
       both
@@ -438,57 +691,59 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
                 )
               }
             >
-              {(log ? actual(s, d, until(d), from(d)) : blocks(d)).map(
-                (a, i) => {
-                  const b = log
-                    ? s.actual[d]?.find(
-                        (x) => x.start === a.start && x.id === a.id,
-                      )
-                    : a;
-                  return (
-                    <button
-                      key={i}
-                      style={{
-                        ...tint(a),
-                        top: a.start * 1.25,
-                        height: (a.end - a.start) * 1.25,
-                      }}
-                      className={"event " + (log ? a.status || "assumed" : "")}
-                      title={
-                        clock(a.start) +
-                        "–" +
-                        clock(a.end) +
-                        " " +
-                        a.title +
-                        (log ? " · " + (a.status || "assumed") : "")
-                      }
-                      onPointerDown={(e) => b && drag(e, d, b, log)}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (e.currentTarget.dataset.drag) return;
-                        if (b) open(d, 0, b, log);
-                        else
-                          setEdit({
-                            d,
-                            b: { ...a, id: uid(), status: "confirmed" },
-                            log: true,
-                          });
-                      }}
-                    >
-                      <b>{a.title}</b>
-                      {a.end - a.start >= 34 && (
-                        <small>
-                          {clock(a.start)} – {clock(a.end)}
-                        </small>
-                      )}
-                      {log && a.end - a.start > 50 && (
-                        <small>{a.status || "assumed"}</small>
-                      )}
-                      <i />
-                    </button>
-                  );
-                },
-              )}
+              {(log ? actual(s, d, until(d), from(d)) : blocks(d)).map((a) => {
+                const b = log
+                  ? s.actual[d]?.find(
+                      (x) => x.start === a.start && x.id === a.id,
+                    )
+                  : a;
+                return activityMenu(
+                  <button
+                    style={{
+                      ...tint(a),
+                      top: a.start * 1.25,
+                      height: (a.end - a.start) * 1.25,
+                    }}
+                    className={"event " + (log ? a.status || "assumed" : "")}
+                    title={
+                      clock(a.start) +
+                      "–" +
+                      clock(a.end) +
+                      " " +
+                      a.title +
+                      (log ? " · " + (a.status || "assumed") : "")
+                    }
+                    onPointerDown={(e) => b && drag(e, d, b, log)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (e.currentTarget.dataset.drag) return;
+                      if (b) open(d, 0, b, log);
+                      else
+                        setEdit({
+                          d,
+                          b: { ...a, id: uid(), status: "confirmed" },
+                          log: true,
+                        });
+                    }}
+                  >
+                    <b>{a.title}</b>
+                    {a.end - a.start >= 34 && (
+                      <small>
+                        {clock(a.start)} – {clock(a.end)}
+                      </small>
+                    )}
+                    {log && a.end - a.start > 50 && (
+                      <small>{a.status || "assumed"}</small>
+                    )}
+                    {b && <span className="resize-top" aria-hidden="true" />}
+                    <i />
+                  </button>,
+                  d,
+                  a,
+                  b,
+                  log,
+                );
+              })}
               {d === today && !isRoutine && (
                 <div className="nowline" style={{ top: min * 1.25 }} />
               )}
@@ -637,6 +892,7 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
       : [];
   return (
     <div className="shell">
+      <output ref={previewRef} className="drag-preview" hidden />
       <aside>
         <Logo />
         <nav>
@@ -830,22 +1086,28 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
                 {(day === today
                   ? upcoming
                   : plan(s, day).map((b) => ({ b, d: day }))
-                ).map(({ b, d }) => (
-                  <button
-                    key={d + b.id}
-                    className="next"
-                    style={tint(b)}
-                    onClick={() => open(d, 0, b)}
-                  >
-                    <span>
-                      {b.title}
-                      <small>
-                        {nice(d)} · {clock(b.start)}
-                      </small>
-                    </span>
-                    {duration(b.end - b.start)}
-                  </button>
-                ))}
+                ).map(({ b, d }) =>
+                  activityMenu(
+                    <button
+                      className="next"
+                      style={tint(b)}
+                      onClick={() => open(d, 0, b)}
+                    >
+                      <span>
+                        {b.title}
+                        <small>
+                          {nice(d)} · {clock(b.start)}
+                        </small>
+                      </span>
+                      {duration(b.end - b.start)}
+                    </button>,
+                    d,
+                    b,
+                    b,
+                    false,
+                    false,
+                  ),
+                )}
                 {!plan(s, day).length && <p>No blocks planned for this day.</p>}
               </section>
               <small>

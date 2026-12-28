@@ -977,3 +977,114 @@ button[data-slot="switch"][data-state="unchecked"] {
     gap: 6px;
   }
 }
+.activity-menu {
+  width: 224px;
+  padding: 5px;
+  border-color: var(--line);
+  border-radius: 12px;
+  box-shadow:
+    0 12px 40px #0003,
+    0 2px 6px #0001;
+}
+.activity-menu [data-slot="context-menu-label"] {
+  padding: 8px 10px;
+}
+.activity-menu strong {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 14px;
+}
+.activity-menu [data-slot="context-menu-item"] {
+  padding: 9px 10px;
+  gap: 10px;
+  font-size: 14px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.activity-menu [data-highlighted] {
+  background: var(--hover);
+}
+.activity-menu [data-slot="context-menu-separator"] {
+  margin: 4px;
+  background: var(--line);
+}
+.activity-menu .remove-activity,
+.activity-menu .remove-activity svg {
+  color: #f46c7d;
+}
+[data-theme="light"] .activity-menu .remove-activity,
+[data-theme="light"] .activity-menu .remove-activity svg {
+  color: #bf2848;
+}
+.event[data-state="open"] {
+  outline: 2px solid var(--ink);
+  z-index: 2;
+}
+.drag-preview {
+  position: fixed;
+  z-index: 60;
+  pointer-events: none;
+  background: #245ee1;
+  color: white;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  line-height: 20px;
+  border-radius: 9px;
+  padding: 6px 11px;
+  box-shadow: 0 4px 14px #0003;
+}
+.event[data-preview] {
+  z-index: 5;
+  outline: 2px solid var(--ink);
+  background: color-mix(in srgb, var(--ink) 32%, var(--surface));
+  opacity: 0.94;
+}
+.event[data-preview="resize"] {
+  cursor: ns-resize;
+}
+.event[data-preview="resize"] i {
+  background: var(--ink);
+  height: 3px;
+}
+.event[data-preview="move"] {
+  cursor: grabbing;
+}
+.event .resize-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: min(5px, 32%);
+  cursor: ns-resize;
+}
+.event i {
+  height: min(6px, 36%);
+}
+.event[data-preview="neighbor"] {
+  z-index: 4;
+}
+.drag-preview {
+  white-space: pre-line;
+}
+.event[data-preview="top"] {
+  cursor: ns-resize;
+}
+.event[data-preview="top"] .resize-top {
+  background: var(--ink);
+  height: 3px;
+}
+.event:hover .resize-top::after,
+.event:hover i::after {
+  content: "";
+  position: absolute;
+  left: 40%;
+  right: 40%;
+  height: 2px;
+  top: 1px;
+  background: var(--ink);
+  border-radius: 3px;
+  opacity: 0.85;
+}

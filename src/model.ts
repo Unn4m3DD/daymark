@@ -215,3 +215,13 @@ export function respond(s: State, d: string, b: Block, kind: string) {
       status: kind === "skip" ? "skipped" : "confirmed",
     });
 }
+
+// A shared edge must leave both activities at least one minute long.
+export function resizeBoundary(
+  block: Block,
+  next: Block | undefined,
+  requested: number,
+) {
+  const limit = next && next.start === block.end ? next.end - 1 : 1440;
+  return Math.max(block.start + 1, Math.min(limit, requested));
+}
