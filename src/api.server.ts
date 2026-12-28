@@ -10,6 +10,8 @@ import {
   at,
   plan,
   actual,
+  trackingStart,
+  restrictLogs,
   clock,
   dateKey,
   shift,
@@ -21,6 +23,10 @@ import {
   type State,
 } from "./model";
 const e = process.env;
+const accounts = sqliteTable("accounts", {
+  key: text().primaryKey(),
+  createdAt: integer().notNull(),
+});
 const users = sqliteTable("users", {
   key: text().primaryKey(),
   rev: integer().notNull(),
@@ -45,6 +51,7 @@ async function init() {
   });
   await client.batch(
     [
+      "CREATE TABLE IF NOT EXISTS accounts(key TEXT PRIMARY KEY, createdAt INTEGER NOT NULL)",
       "CREATE TABLE IF NOT EXISTS users(key TEXT PRIMARY KEY, rev INTEGER NOT NULL,data TEXT NOT NULL)",
       "CREATE TABLE IF NOT EXISTS devices(endpoint TEXT PRIMARY KEY,owner TEXT NOT NULL,sub TEXT NOT NULL)",
       "CREATE TABLE IF NOT EXISTS jobs(tag TEXT PRIMARY KEY,owner TEXT NOT NULL,stamp INTEGER NOT NULL,done INTEGER NOT NULL)",
@@ -172,6 +179,7 @@ async function task(db: DB, body: any, action?: string) {
       );
     else if (["skip", "extend", "confirm"].includes(action)) {
       respond(u.data, d, b, action);
+      restrictLogs(u.data, await accountStart(db, owner, Date.now()));
       if (!(await save(db, owner, u.rev, schema.parse(u.data))))
         return err("Retry", 409);
     }
@@ -206,6 +214,24 @@ async function task(db: DB, body: any, action?: string) {
   });
   return res({ sent: result.filter(Boolean).length });
 }
+async function accountStart(db: DB, key: string, now: number) {
+  const lookup = () =>
+    db.select().from(accounts).where(eq(accounts.key, key)).get();
+  const existing = await lookup();
+  if (existing) return existing.createdAt;
+  const [legacy, stamp] = (e.LEGACY_ACCOUNT_START || "").split(":");
+  const createdAt =
+    legacy === key && Number(stamp) > 0 && Number(stamp) <= now
+      ? Number(stamp)
+      : now;
+  // First request wins even when multiple devices open the same account.
+  const [row] = await db
+    .insert(accounts)
+    .values({ key, createdAt })
+    .onConflictDoNothing()
+    .returning();
+  return row?.createdAt ?? (await lookup())!.createdAt;
+}
 async function save(db: DB, key: string, rev: number, data: State) {
   const rows =
     rev === 0
@@ -223,6 +249,7 @@ async function save(db: DB, key: string, rev: number, data: State) {
 }
 export async function api(request: Request) {
   try {
+    const received = Date.now();
     const { pathname, origin: host } = new URL(request.url);
     const [, , route, arg] = pathname.split("/");
     const method = request.method;
@@ -276,9 +303,13 @@ export async function api(request: Request) {
       return err("UUIDv4 bearer required", 401);
     const key = hash(uuid!.toLowerCase());
     const db = await (connection ??= init());
-    const user = await db.select().from(users).where(eq(users.key, key)).get();
+    const [user, createdAt] = await Promise.all([
+      db.select().from(users).where(eq(users.key, key)).get(),
+      accountStart(db, key, received),
+    ]);
     const data = user?.data ?? empty(),
       rev = user?.rev ?? 0;
+    restrictLogs(data, createdAt);
     if (route === "test-push" && method === "POST" && ready()) {
       const sent = await send(db, key, {
         title: "Daymark",
@@ -326,15 +357,16 @@ export async function api(request: Request) {
       return res({ ok: true });
     }
     if (route === "state" && method === "GET")
-      return res({ rev, ...data }, 200, rev);
+      return res({ rev, createdAt, ...data }, 200, rev);
     if (route === "days" && validDate(arg) && method === "GET")
       return res(
         {
           rev,
+          createdAt,
           date: arg,
           inherited: !data.overrides[arg],
           plan: plan(data, arg),
-          actual: actual(data, arg),
+          actual: actual(data, arg, 1440, trackingStart(arg, createdAt)),
         },
         200,
         rev,
@@ -368,13 +400,14 @@ export async function api(request: Request) {
     let next: any = data;
     if (field === "state") {
       if (!input || typeof input !== "object") return err("Expected state");
-      const { rev: unused, ...rest } = input;
+      const { rev: unused, createdAt: ignored, ...rest } = input;
       next = rest;
     } else if (record && arg) {
       if (method === "DELETE") delete next[field][arg];
       else next[field][arg] = input;
     } else next[field] = input;
     const value = schema.parse(next);
+    restrictLogs(value, createdAt);
     for (const bs of Object.values(value.actual))
       for (const b of bs) b.status ??= "changed";
     for (const bs of [
@@ -386,7 +419,7 @@ export async function api(request: Request) {
       return err("Schedule too large", 413);
     const saved = await save(db, key, rev, value);
     return saved
-      ? res({ rev: saved.rev, ...saved.data }, 200, saved.rev)
+      ? res({ createdAt, rev: saved.rev, ...saved.data }, 200, saved.rev)
       : err("Reload and retry", 409);
   } catch (x) {
     if (x instanceof z.ZodError)

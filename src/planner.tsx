@@ -33,6 +33,8 @@ import {
 import {
   plan,
   actual,
+  trackingStart,
+  clip,
   days,
   shift,
   monday,
@@ -61,7 +63,7 @@ const nice = (day: string, pattern = "EEE, d MMM") =>
 const uid = () => crypto.randomUUID();
 const blue = "#548dff";
 type Edit = { d: string; original?: Block; b: Block; log: boolean };
-type Data = State & { rev: number };
+type Data = State & { rev: number; createdAt: number };
 export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
   const qc = useQueryClient();
   const [now, tick] = useState(new Date()),
@@ -157,7 +159,8 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
         Loading your schedule…
       </main>
     );
-  const { rev, ...s } = q.data;
+  const { rev, createdAt, ...s } = q.data;
+  const from = (d: string) => trackingStart(d, createdAt);
   const color = (b: Block) =>
     s.categories.find((c) => c.id === b.category)?.color || blue;
   const tint = (b: Block) => ({ "--ink": color(b) }) as CSSProperties;
@@ -193,8 +196,11 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
     else next.overrides[d] = bs;
   }
   function open(d: string, start?: number, b?: Block, log = false) {
+    if (log && from(d) === 1440)
+      return say("Tracking starts after account creation.");
+    if (log && start !== undefined) start = Math.max(start, from(d));
     const bs = blocks(d, log);
-    let t = start ?? 480;
+    let t = start ?? Math.max(480, log ? from(d) : 0);
     if (start === undefined) {
       while (bs.some((a) => a.start < t + 60 && a.end > t) && t < 1380) t += 15;
     }
@@ -218,6 +224,8 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
     });
   }
   function commit({ original, d, b, log }: Edit, remove = false, target = d) {
+    if (log && !remove && b.start < from(target))
+      return say("Activity cannot start before account creation.");
     return save((n) => {
       const remaining = blocks(d, log).filter((a) => a.id !== original?.id);
       put(n, d, log, remaining);
@@ -366,6 +374,7 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
                 </button>
               )}
               <button
+                disabled={log && from(d) === 1440}
                 aria-label={"Add " + d + (log ? " actual" : "")}
                 onClick={() => open(d, undefined, undefined, log)}
               >
@@ -398,55 +407,57 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
                 )
               }
             >
-              {(log ? actual(s, d, until(d)) : blocks(d)).map((a, i) => {
-                const b = log
-                  ? s.actual[d]?.find(
-                      (x) => x.start === a.start && x.id === a.id,
-                    )
-                  : a;
-                return (
-                  <button
-                    key={i}
-                    style={{
-                      ...tint(a),
-                      top: a.start * 1.25,
-                      height: (a.end - a.start) * 1.25,
-                    }}
-                    className={"event " + (log ? a.status || "assumed" : "")}
-                    title={
-                      clock(a.start) +
-                      "–" +
-                      clock(a.end) +
-                      " " +
-                      a.title +
-                      (log ? " · " + (a.status || "assumed") : "")
-                    }
-                    onPointerDown={(e) => b && drag(e, d, b, log)}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (e.currentTarget.dataset.drag) return;
-                      if (b) open(d, 0, b, log);
-                      else
-                        setEdit({
-                          d,
-                          b: { ...a, id: uid(), status: "confirmed" },
-                          log: true,
-                        });
-                    }}
-                  >
-                    <b>{a.title}</b>
-                    {a.end - a.start >= 34 && (
-                      <small>
-                        {clock(a.start)} – {clock(a.end)}
-                      </small>
-                    )}
-                    {log && a.end - a.start > 50 && (
-                      <small>{a.status || "assumed"}</small>
-                    )}
-                    <i />
-                  </button>
-                );
-              })}
+              {(log ? actual(s, d, until(d), from(d)) : blocks(d)).map(
+                (a, i) => {
+                  const b = log
+                    ? s.actual[d]?.find(
+                        (x) => x.start === a.start && x.id === a.id,
+                      )
+                    : a;
+                  return (
+                    <button
+                      key={i}
+                      style={{
+                        ...tint(a),
+                        top: a.start * 1.25,
+                        height: (a.end - a.start) * 1.25,
+                      }}
+                      className={"event " + (log ? a.status || "assumed" : "")}
+                      title={
+                        clock(a.start) +
+                        "–" +
+                        clock(a.end) +
+                        " " +
+                        a.title +
+                        (log ? " · " + (a.status || "assumed") : "")
+                      }
+                      onPointerDown={(e) => b && drag(e, d, b, log)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (e.currentTarget.dataset.drag) return;
+                        if (b) open(d, 0, b, log);
+                        else
+                          setEdit({
+                            d,
+                            b: { ...a, id: uid(), status: "confirmed" },
+                            log: true,
+                          });
+                      }}
+                    >
+                      <b>{a.title}</b>
+                      {a.end - a.start >= 34 && (
+                        <small>
+                          {clock(a.start)} – {clock(a.end)}
+                        </small>
+                      )}
+                      {log && a.end - a.start > 50 && (
+                        <small>{a.status || "assumed"}</small>
+                      )}
+                      <i />
+                    </button>
+                  );
+                },
+              )}
               {d === today && !isRoutine && (
                 <div className="nowline" style={{ top: min * 1.25 }} />
               )}
@@ -474,13 +485,13 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
         item[k] += b.end - b.start;
         sums.set(name, item);
       };
-      const planned = plan(s, d);
+      const planned = clip(plan(s, d), from(d));
       for (const b of planned) {
         total += b.end - b.start;
         elapsed += Math.max(0, Math.min(until(d), b.end) - b.start);
         add(b, "p");
       }
-      for (const b of actual(s, d, until(d))) {
+      for (const b of actual(s, d, until(d), from(d))) {
         if (b.status === "skipped") continue;
         add(b, "a");
         if (!b.status) {
@@ -517,8 +528,9 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
         <section>
           <h2>Planned vs. actual</h2>
           <p>
-            Actual includes assumed time through now. Verified on plan counts
-            only logged matches against elapsed planned minutes.
+            Tracking starts at account creation. Actual includes assumed time
+            through now. Verified on plan counts only logged matches against
+            elapsed planned minutes.
           </p>
           {Array.from(sums.values()).map(({ name, p, a, c }) => (
             <div className="metric" key={name}>

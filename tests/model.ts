@@ -51,3 +51,35 @@ test("overlap invalid", () =>
   ));
 test("Lisbon summer time", () =>
   assert.equal(at("2027-07-01", 720), Date.parse("2027-07-01T11:00:00Z")));
+
+import { trackingStart, restrictLogs, clip } from "../src/model";
+test("Creation during a block restricts planned, assumed and confirmed minutes", () => {
+  const created = Date.parse("2027-01-04T12:30:41Z");
+  const from = trackingStart(d, created);
+  assert.equal(from, 751);
+  const s = setup();
+  assert.deepEqual(actual(s, d, 750, from), []);
+  assert.equal(actual(s, d, 760, from)[0].start, 751);
+  assert.equal(clip(plan(s, d), from)[0].start, 751);
+  s.actual[d] = [{ ...a, status: "confirmed" }];
+  s.actual["2027-01-03"] = [a];
+  restrictLogs(s, created);
+  assert.equal(s.actual[d][0].start, 751);
+  assert.equal(s.actual["2027-01-03"], undefined);
+  assert.deepEqual(
+    actual(s, "2026-12-28", 1440, trackingStart("2026-12-28", created)),
+    [],
+  );
+  assert.equal(trackingStart("2027-01-05", created), 0);
+  assert.equal(plan(s, d)[0].start, 740);
+});
+test("Lisbon cutoff includes exact minute and rolls through midnight", () => {
+  assert.equal(
+    trackingStart("2027-07-07", Date.parse("2027-07-07T10:00:00Z")),
+    660,
+  );
+  assert.equal(
+    trackingStart("2027-07-07", Date.parse("2027-07-07T22:59:01Z")),
+    1440,
+  );
+});

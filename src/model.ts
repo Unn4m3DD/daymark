@@ -116,11 +116,32 @@ export function overlay(bs: Block[], b: Block) {
   );
   return [...result, b].sort((a, b) => a.start - b.start);
 }
-export function actual(s: State, d: string, until = 1440) {
-  return (s.actual[d] || [])
-    .reduce(overlay, plan(s, d))
-    .filter((b) => b.start < until)
-    .map((b) => ({ ...b, end: Math.min(b.end, until) }));
+// Include only whole minutes whose start is at or after account creation.
+export function trackingStart(d: string, createdAt: number) {
+  const first = new Date(Math.ceil(createdAt / 60000) * 60000);
+  const day = dateKey(first);
+  return d < day ? 1440 : d > day ? 0 : nowMin(first);
+}
+export function clip(bs: Block[], from: number, until = 1440) {
+  return bs
+    .filter((b) => Math.max(b.start, from) < Math.min(b.end, until))
+    .map((b) => ({
+      ...b,
+      start: Math.max(b.start, from),
+      end: Math.min(b.end, until),
+    }));
+}
+export function restrictLogs(s: State, createdAt: number) {
+  for (const [d, bs] of Object.entries(s.actual)) {
+    const from = trackingStart(d, createdAt);
+    if (!from) continue;
+    const visible = clip(bs, from);
+    if (visible.length) s.actual[d] = visible;
+    else delete s.actual[d];
+  }
+}
+export function actual(s: State, d: string, until = 1440, from = 0) {
+  return clip((s.actual[d] || []).reduce(overlay, plan(s, d)), from, until);
 }
 export function respond(s: State, d: string, b: Block, kind: string) {
   if (kind === "extend") {
