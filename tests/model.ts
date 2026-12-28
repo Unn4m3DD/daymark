@@ -45,10 +45,52 @@ test("extend changes one day only", () => {
   schema.parse(s);
   assert.equal(plan(s, "2027-01-11")[0].end, 800);
 });
-test("overlap invalid", () =>
-  assert.throws(() =>
-    schema.parse({ ...empty(), defaults: { Mon: [a, { ...b, start: 780 }] } }),
-  ));
+test("appended block splits an inherited block without changing the template", () => {
+  const s = setup();
+  s.overrides[d] = [
+    ...plan(s, d),
+    { ...a, id: "call", title: "Call", start: 755, end: 770 },
+  ];
+  const parsed = schema.parse(s);
+  const [left, call, right, lunch] = plan(parsed, d);
+  assert.deepEqual(left, { ...a, end: 755 });
+  assert.equal(call.title, "Call");
+  assert.notEqual(right.id, a.id);
+  assert.deepEqual(right, { ...a, id: right.id, start: 770 });
+  assert.deepEqual(lunch, b);
+  assert.deepEqual(parsed.defaults.Mon, [a, b]);
+  assert.deepEqual(schema.parse(parsed), parsed);
+});
+test("insertion trims both edges and removes fully covered blocks", () => {
+  const c = { ...b, id: "c", start: 815, end: 835 };
+  const event = { ...b, id: "event", start: 790, end: 820 };
+  const result = schema.parse({
+    ...empty(),
+    defaults: { Mon: [c, b, a, event] },
+  });
+  assert.deepEqual(result.defaults.Mon, [
+    { ...a, end: 790 },
+    event,
+    { ...c, start: 820 },
+  ]);
+});
+test("successive splits keep metadata and generate unique bounded IDs", () => {
+  const full = { ...a, id: "x".repeat(60), category: "cat", notify: false };
+  const first = { ...b, id: "first", start: 770, end: 780 };
+  const second = { ...b, id: "x".repeat(56) + "-780", start: 745, end: 760 };
+  const result = schema.parse({
+    ...empty(),
+    categories: [{ id: "cat", name: "Gym", color: "#3377aa" }],
+    defaults: { Mon: [full, first, second] },
+  });
+  const fragments = result.defaults.Mon.filter((x) => x.title === a.title);
+  assert.equal(fragments.length, 3);
+  assert.ok(fragments.every((x) => x.category === "cat" && !x.notify));
+  assert.deepEqual(schema.parse(result), result);
+});
+test("duplicate IDs are still rejected", () => {
+  assert.throws(() => schema.parse({ ...empty(), defaults: { Mon: [a, a] } }));
+});
 test("Lisbon summer time", () =>
   assert.equal(at("2027-07-01", 720), Date.parse("2027-07-01T11:00:00Z")));
 

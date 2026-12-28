@@ -43,7 +43,6 @@ import {
   clock,
   duration,
   weekday,
-  overlay,
   respond,
   schema,
   type State,
@@ -248,15 +247,15 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
     return save((n) => {
       const remaining = blocks(d, log).filter((a) => a.id !== original?.id);
       put(n, d, log, remaining);
-      if (!remove)
-        put(
-          n,
-          target,
-          log,
-          log
-            ? overlay(target === d ? remaining : blocks(target, true), b)
-            : [...(target === d ? remaining : blocks(target)), b],
-        );
+      if (!remove) {
+        const destination = target === d ? remaining : blocks(target, log);
+        // Different dates can inherit the same block ID from a template.
+        const incoming =
+          target !== d && destination.some((a) => a.id === b.id)
+            ? { ...b, id: uid() }
+            : b;
+        put(n, target, log, [...destination, incoming]);
+      }
     });
   }
   function drag(
@@ -614,6 +613,15 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
         : tab === "settings"
           ? "Settings"
           : nice(week, "d MMM") + " – " + nice(dates[6], "d MMM yyyy");
+  const overlaps =
+    edit && edit.b.start < edit.b.end
+      ? blocks(edit.d, edit.log).filter(
+          (a) =>
+            !(edit.source === edit.d && a.id === edit.original?.id) &&
+            a.start < edit.b.end &&
+            a.end > edit.b.start,
+        )
+      : [];
   return (
     <div className="shell">
       <aside>
@@ -1070,6 +1078,26 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
                     );
                   })}
                 </div>
+                {overlaps.length > 0 && (
+                  <small
+                    role="status"
+                    style={{
+                      marginTop: 10,
+                      color: "var(--accent)",
+                      overflowWrap: "anywhere",
+                    }}
+                  >
+                    {overlaps.length === 1
+                      ? overlaps[0].start < edit.b.start &&
+                        overlaps[0].end > edit.b.end
+                        ? `Splits “${overlaps[0].title}” into ${clock(overlaps[0].start)}–${clock(edit.b.start)} and ${clock(edit.b.end)}–${clock(overlaps[0].end)}.`
+                        : overlaps[0].start >= edit.b.start &&
+                            overlaps[0].end <= edit.b.end
+                          ? `Replaces “${overlaps[0].title}”.`
+                          : `Shortens “${overlaps[0].title}”.`
+                      : `Replaces overlapping time in ${overlaps.length} blocks. Fully covered blocks will be removed.`}
+                  </small>
+                )}
                 <div className="field">
                   Category
                   <Choices

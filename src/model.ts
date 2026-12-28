@@ -45,12 +45,14 @@ export type Block = z.infer<typeof block>;
 const list = z
   .array(block)
   .max(160)
-  .transform((bs) => bs.sort((a, b) => a.start - b.start))
   .refine(
-    (bs) =>
-      bs.every((b, i) => !i || bs[i - 1].end <= b.start) &&
-      new Set(bs.map((b) => b.id)).size === bs.length,
-    "Blocks overlap or have duplicate IDs",
+    (bs) => new Set(bs.map((b) => b.id)).size === bs.length,
+    "Duplicate block IDs",
+  )
+  .transform(resolveOverlaps)
+  .refine(
+    (bs) => bs.length <= 160,
+    "A day can contain at most 160 blocks after splitting",
   );
 const dates = z.record(z.string().refine(validDate), list);
 export const schema = z
@@ -97,7 +99,30 @@ export const empty = (): State => ({
 });
 export const plan = (s: State, d: string) =>
   s.overrides[d] ?? s.defaults[weekday(d)] ?? [];
+// Input order sets priority. Reserve even the IDs of later entries before
+// creating fragments so existing references always identify the right block.
+function resolveOverlaps(input: Block[]) {
+  const sorted = [...input].sort((a, b) => a.start - b.start);
+  if (sorted.every((b, i) => !i || sorted[i - 1].end <= b.start)) return sorted;
+  const reserved = new Set(input.map((b) => b.id));
+  return input.reduce<Block[]>((bs, b) => insertBlock(bs, b, reserved), []);
+}
+function fragmentId(id: string, start: number, reserved: Set<string>) {
+  let n = 0;
+  while (true) {
+    const suffix = "-" + start + (n ? "-" + n : "");
+    const candidate = id.slice(0, 60 - suffix.length) + suffix;
+    if (!reserved.has(candidate)) {
+      reserved.add(candidate);
+      return candidate;
+    }
+    n++;
+  }
+}
 export function overlay(bs: Block[], b: Block) {
+  return insertBlock(bs, b, new Set([...bs.map((a) => a.id), b.id]));
+}
+function insertBlock(bs: Block[], b: Block, reserved: Set<string>) {
   const result = bs.flatMap((a) =>
     a.end <= b.start || a.start >= b.end
       ? [a]
@@ -108,7 +133,10 @@ export function overlay(bs: Block[], b: Block) {
                 {
                   ...a,
                   start: b.end,
-                  id: a.start < b.start ? a.id + "-r" : a.id,
+                  id:
+                    a.start < b.start
+                      ? fragmentId(a.id, b.end, reserved)
+                      : a.id,
                 },
               ]
             : []),
