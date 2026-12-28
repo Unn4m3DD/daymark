@@ -4,7 +4,7 @@ An installable personal planner built with TanStack Start, TanStack Query, React
 
 ## Use
 
-Create a private ID and save it. In Settings create categories and enable reminders per device. Build the default week by clicking empty time slots. Drag to move blocks or their bottom edge to resize on desktop. Tap to edit times on mobile. Editing an individual date creates an independent copy. Use the curved arrow to restore inheritance. The calendar's Compare view shows planned and actual time. Striped segments are assumed. Confirm or edit them in Today.
+Create a private ID and save it. In Settings create categories and enable reminders per device. Build the default week by clicking empty time slots. Default changes apply from the next whole Lisbon minute. Previous weeks, earlier time today and individual date overrides stay intact. Drag blocks to move them or either edge to resize. Adjacent blocks share a boundary. Hold Shift for five-minute steps or Control for one-minute steps. Right-click for activity actions. Tap to edit times on mobile. Editing an individual date creates an independent copy. Use the curved arrow to restore inheritance. The calendar's Compare view shows planned and actual time. Striped segments are assumed. Confirm or edit them in Today.
 
 The private UUIDv4 is the sole credential and appears in planner URLs. Anyone who obtains it can access the account. Avoid sharing links, screenshots, logs and browser history. No recovery. This deployment model is intended for personal use. Public sign-up is open, so use platform rate limits before sharing broadly.
 

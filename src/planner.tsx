@@ -1119,8 +1119,8 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
         )}
         {isRoutine && (
           <p>
-            Changes apply to every matching weekday unless the date has its own
-            edits. Click an empty slot to start.
+            Changes apply from the next minute onward. Earlier plans and dates
+            with their own edits stay unchanged.
           </p>
         )}
         {(isRoutine || tab === "week") && grid(dates, compare && !isRoutine)}

@@ -176,3 +176,55 @@ test("moving a shared boundary leaves both tasks at least one minute", () => {
   assert.equal(resizeBoundary(a, b, 700), 741);
   assert.equal(resizeBoundary(a, undefined, 1500), 1440);
 });
+
+import { preserveDefaults } from "../src/model";
+function upload(s: ReturnType<typeof empty>, title: string, timestamp: string) {
+  const next = schema.parse({
+    ...s,
+    defaults: {
+      Mon: [{ ...a, title, start: 0, end: 1440 }],
+      Sun: [{ ...b, title }],
+    },
+  });
+  preserveDefaults(s, next, Date.parse(timestamp));
+  return next;
+}
+test("a new default never fills past weeks or elapsed time on the upload date", () => {
+  const s = upload(empty(), "Work", "2027-01-04T10:20:15Z");
+  assert.deepEqual(plan(s, "2026-12-28"), []);
+  assert.deepEqual(plan(s, "2027-01-03"), []);
+  assert.equal(plan(s, d)[0].start, 621);
+  assert.equal(plan(s, "2027-01-11")[0].start, 0);
+  assert.equal(plan(s, "2027-01-10")[0].title, "Work");
+});
+test("multiple changes preserve elapsed minutes, weekly history and overrides", () => {
+  const s = setup();
+  s.overrides[d] = [];
+  const first = upload(s, "First", "2027-01-04T12:45:00Z");
+  const second = upload(first, "Second", "2027-01-04T13:45:00Z");
+  assert.deepEqual(plan(second, d), []);
+  delete second.overrides[d];
+  assert.deepEqual(
+    plan(second, d).map((b) => [b.start, b.end, b.title]),
+    [
+      [740, 765, "Gym"],
+      [765, 825, "First"],
+      [825, 1440, "Second"],
+    ],
+  );
+  const third = upload(second, "Third", "2027-01-19T13:45:00Z");
+  assert.deepEqual(plan(third, "2026-12-28"), [a, b]);
+  assert.deepEqual(plan(third, d), plan(second, d));
+  assert.equal(plan(third, "2027-01-18")[0].title, "Second");
+  assert.equal(plan(third, "2027-01-25")[0].title, "Third");
+  assert.equal(plan(third, "2027-01-17")[0].title, "Second");
+  assert.equal(plan(third, "2027-01-24")[0].title, "Third");
+  assert.deepEqual(schema.parse(third), third);
+});
+test("summer midnight keeps yesterday intact and does not split unchanged spans", () => {
+  const s = upload(empty(), "A", "2027-07-04T22:59:55Z");
+  assert.equal(plan(s, "2027-07-05")[0].start, 0);
+  const next = upload(s, "A", "2027-07-05T16:00:00Z");
+  assert.equal(plan(next, "2027-07-05").length, 1);
+  assert.deepEqual(plan(next, "2027-07-04"), []);
+});

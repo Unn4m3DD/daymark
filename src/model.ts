@@ -61,6 +61,17 @@ export const schema = z
       z.string().refine((k) => days.includes(k)),
       list,
     ),
+    defaultHistory: z
+      .record(
+        z.string().refine((k) => days.includes(k)),
+        z.array(
+          z.strictObject({
+            through: z.string().refine(validDate),
+            blocks: z.array(block),
+          }),
+        ),
+      )
+      .optional(),
     overrides: dates,
     actual: dates,
     categories: z
@@ -97,8 +108,73 @@ export const empty = (): State => ({
   lead: 10,
   confirm: true,
 });
+function inheritedPlan(s: State, d: string) {
+  const key = weekday(d);
+  return (
+    s.defaultHistory?.[key]?.find((v) => d <= v.through)?.blocks ??
+    s.defaults[key] ??
+    []
+  );
+}
 export const plan = (s: State, d: string) =>
-  s.overrides[d] ?? s.defaults[weekday(d)] ?? [];
+  s.overrides[d] ?? inheritedPlan(s, d);
+
+// Keep the elapsed portion even when a template is edited repeatedly on the
+// same day. Unchanged activities spanning the cutoff stay a single block.
+function changeAt(before: Block[], after: Block[], cut: number) {
+  const past = clip(before, 0, cut);
+  const future = clip(after, cut);
+  const last = past.at(-1),
+    first = future[0];
+  if (
+    last &&
+    first &&
+    last.end === first.start &&
+    last.title === first.title &&
+    last.category === first.category &&
+    last.notify === first.notify
+  ) {
+    first.start = last.start;
+    past.pop();
+  }
+  const reserved = new Set(future.map((b) => b.id));
+  const all = new Set([...reserved, ...past.map((b) => b.id)]);
+  for (const b of past)
+    if (reserved.has(b.id)) b.id = fragmentId(b.id, b.start, all);
+  return [...past, ...future];
+}
+
+// Each weekday stores runs of identical schedules, ending on an inclusive date.
+// Subsequent edits before that weekday occurs again need no additional snapshot.
+export function preserveDefaults(
+  previous: State,
+  next: State,
+  received: number,
+) {
+  const instant = new Date(Math.ceil(received / 60000) * 60000);
+  const today = dateKey(instant),
+    cut = nowMin(instant);
+  const history: NonNullable<State["defaultHistory"]> = structuredClone(
+    previous.defaultHistory ?? {},
+  );
+  for (const [index, key] of days.entries()) {
+    const before = previous.defaults[key] ?? [],
+      after = next.defaults[key] ?? [];
+    if (JSON.stringify(before) === JSON.stringify(after)) continue;
+    const versions = (history[key] ??= []);
+    const distance = (days.indexOf(weekday(today)) - index + 7) % 7;
+    const lastDate = shift(today, -(distance || 7));
+    const latest = versions.at(-1);
+    if (!latest || latest.through < lastDate)
+      versions.push({ through: lastDate, blocks: before });
+    if (distance === 0 && cut > 0) {
+      const blocks = changeAt(inheritedPlan(previous, today), after, cut);
+      if (versions.at(-1)?.through === today) versions.pop();
+      versions.push({ through: today, blocks });
+    }
+  }
+  next.defaultHistory = history;
+}
 // Input order sets priority. Reserve even the IDs of later entries before
 // creating fragments so existing references always identify the right block.
 function resolveOverlaps(input: Block[]) {

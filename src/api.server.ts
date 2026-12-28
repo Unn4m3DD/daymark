@@ -12,6 +12,7 @@ import {
   actual,
   trackingStart,
   restrictLogs,
+  preserveDefaults,
   clock,
   dateKey,
   shift,
@@ -397,10 +398,15 @@ export async function api(request: Request) {
     if (check && check !== '"' + rev + '"' && check !== String(rev))
       return err("Schedule changed. Reload and retry.", 412);
     const input = method === "PUT" ? await request.json() : undefined;
-    let next: any = data;
+    let next: any = structuredClone(data);
     if (field === "state") {
       if (!input || typeof input !== "object") return err("Expected state");
-      const { rev: unused, createdAt: ignored, ...rest } = input;
+      const {
+        rev: unused,
+        createdAt: ignored,
+        defaultHistory: readOnly,
+        ...rest
+      } = input;
       next = rest;
     } else if (record && arg) {
       if (method === "DELETE") delete next[field][arg];
@@ -415,6 +421,7 @@ export async function api(request: Request) {
       ...Object.values(value.defaults),
     ])
       for (const b of bs) delete b.status;
+    preserveDefaults(data, value, received);
     if (JSON.stringify(value).length > 2000000)
       return err("Schedule too large", 413);
     const saved = await save(db, key, rev, value);
