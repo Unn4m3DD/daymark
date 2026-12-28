@@ -41,7 +41,6 @@ import {
   dateKey,
   nowMin,
   clock,
-  minute,
   duration,
   weekday,
   overlay,
@@ -50,6 +49,14 @@ import {
   type State,
   type Block,
 } from "./model";
+import {
+  Choices,
+  DatePicker,
+  TimePicker,
+  ColourPicker,
+  LeadPicker,
+} from "./pickers";
+import { Switch } from "./ui/switch";
 import { Logo, Theme } from "./brand";
 const tabs = [
   ["today", "Today", Clock3],
@@ -62,7 +69,13 @@ const nice = (day: string, pattern = "EEE, d MMM") =>
   format(parseISO(day), pattern);
 const uid = () => crypto.randomUUID();
 const blue = "#548dff";
-type Edit = { d: string; original?: Block; b: Block; log: boolean };
+type Edit = {
+  source?: string;
+  d: string;
+  original?: Block;
+  b: Block;
+  log: boolean;
+};
 type Data = State & { rev: number; createdAt: number };
 export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
   const qc = useQueryClient();
@@ -212,6 +225,7 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
     setEdit({
       d,
       original: b,
+      source: b ? d : undefined,
       b: b || {
         id: uid(),
         title: "",
@@ -223,7 +237,12 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
       log,
     });
   }
-  function commit({ original, d, b, log }: Edit, remove = false, target = d) {
+  function commit(
+    { original, d: chosenDate, source, b, log }: Edit,
+    remove = false,
+    target = chosenDate,
+  ) {
+    const d = source ?? chosenDate;
     if (log && !remove && b.start < from(target))
       return say("Activity cannot start before account creation.");
     return save((n) => {
@@ -235,7 +254,7 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
           target,
           log,
           log
-            ? overlay(remaining, b)
+            ? overlay(target === d ? remaining : blocks(target, true), b)
             : [...(target === d ? remaining : blocks(target)), b],
         );
     });
@@ -866,11 +885,9 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
                     setCat({ name: "", color: blue, id: "" });
                 }}
               >
-                <input
-                  aria-label="Category colour"
-                  type="color"
+                <ColourPicker
                   value={cat.color}
-                  onChange={(e) => setCat({ ...cat, color: e.target.value })}
+                  onChange={(color) => setCat({ ...cat, color })}
                 />
                 <input
                   aria-label="Category name"
@@ -887,28 +904,23 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
               <p>
                 All subscribed devices · {devices.data?.count || 0} connected
               </p>
-              <label>
-                Minutes before each block
-                <input
-                  key={s.lead}
-                  type="number"
-                  defaultValue={s.lead}
-                  min={0}
-                  max={120}
-                  onBlur={(e) =>
+              <div className="field">
+                Reminder timing
+                <LeadPicker
+                  value={s.lead}
+                  onChange={(v) =>
                     save((n) => {
-                      n.lead = +e.target.value;
+                      n.lead = v;
                     })
                   }
                 />
-              </label>
+              </div>
               <label className="row">
-                <input
-                  type="checkbox"
+                <Switch
                   checked={s.confirm}
-                  onChange={() =>
+                  onCheckedChange={(v) =>
                     save((n) => {
-                      n.confirm = !n.confirm;
+                      n.confirm = v;
                     })
                   }
                 />
@@ -1014,109 +1026,96 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
                     }
                   />
                 </label>
-                <label>
+                <div className="field">
                   {isRoutine ? "Default weekday" : "Date"}
                   {isRoutine ? (
-                    <select
+                    <Choices
+                      label="Default weekday"
                       value={weekday(edit.d)}
-                      disabled={!!edit.original}
-                      onChange={(e) =>
-                        setEdit({
-                          ...edit,
-                          d: dates[days.indexOf(e.target.value)],
-                        })
-                      }
-                    >
-                      {days.map((d) => (
-                        <option key={d}>{d}</option>
-                      ))}
-                    </select>
-                  ) : (
-                    <input
-                      type="date"
-                      disabled={!!edit.original}
-                      value={edit.d}
-                      required
-                      onChange={(e) =>
-                        e.target.value &&
-                        setEdit({ ...edit, d: e.target.value })
+                      options={days.map((id, i) => ({
+                        id,
+                        name: nice(dates[i], "EEEE"),
+                      }))}
+                      onChange={(v) =>
+                        setEdit({ ...edit, d: dates[days.indexOf(v)] })
                       }
                     />
+                  ) : (
+                    <DatePicker
+                      value={edit.d}
+                      onChange={(d) => setEdit({ ...edit, d })}
+                    />
                   )}
-                </label>
-                <div className="row">
-                  {(["start", "end"] as const).map((k) => (
-                    <label key={k}>
-                      {k === "start" ? "Start" : "End"}
-                      <input
-                        type="time"
-                        required
-                        value={clock(edit.b[k] % 1440)}
-                        onChange={(e) => {
-                          if (e.target.value)
-                            setEdit({
-                              ...edit,
-                              b: {
-                                ...edit.b,
-                                [k]:
-                                  minute(e.target.value) ||
-                                  (k === "end" ? 1440 : 0),
-                              },
-                            });
-                        }}
-                      />
-                    </label>
-                  ))}
                 </div>
-                <label>
+                <div className="row">
+                  {(["start", "end"] as const).map((k) => {
+                    const label = k === "start" ? "Start" : "End";
+                    return (
+                      <div key={k} className="field">
+                        {label}
+                        <TimePicker
+                          label={label}
+                          value={edit.b[k]}
+                          onChange={(v) => {
+                            const b = { ...edit.b, [k]: v };
+                            if (k === "start" && v >= b.end)
+                              b.end = Math.min(
+                                1440,
+                                v + Math.max(1, edit.b.end - edit.b.start),
+                              );
+                            setEdit({ ...edit, b });
+                          }}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="field">
                   Category
-                  <select
-                    value={edit.b.category || ""}
-                    onChange={(e) =>
+                  <Choices
+                    label="Category"
+                    value={edit.b.category || "@none"}
+                    options={[
+                      { id: "@none", name: "Uncategorized" },
+                      ...s.categories,
+                    ]}
+                    onChange={(v) =>
                       setEdit({
                         ...edit,
-                        b: { ...edit.b, category: e.target.value || undefined },
+                        b: {
+                          ...edit.b,
+                          category: v === "@none" ? undefined : v,
+                        },
                       })
                     }
-                  >
-                    <option value="">Uncategorized</option>
-                    {s.categories.map((c) => (
-                      <option value={c.id} key={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                  />
+                </div>
                 {edit.log ? (
-                  <label>
+                  <div className="field">
                     Tracking
-                    <select
-                      value={edit.b.status}
-                      onChange={(e) =>
+                    <Choices
+                      label="Tracking"
+                      value={edit.b.status || "changed"}
+                      options={["confirmed", "changed", "skipped"].map(
+                        (id) => ({
+                          id,
+                          name: id[0].toUpperCase() + id.slice(1),
+                        }),
+                      )}
+                      onChange={(v) =>
                         setEdit({
                           ...edit,
-                          b: {
-                            ...edit.b,
-                            status: e.target.value as Block["status"],
-                          },
+                          b: { ...edit.b, status: v as Block["status"] },
                         })
                       }
-                    >
-                      {["confirmed", "changed", "skipped"].map((v) => (
-                        <option key={v}>{v}</option>
-                      ))}
-                    </select>
-                  </label>
+                    />
+                  </div>
                 ) : (
                   <label className="row">
-                    <input
-                      type="checkbox"
+                    <Switch
                       checked={edit.b.notify}
-                      onChange={() =>
-                        setEdit({
-                          ...edit,
-                          b: { ...edit.b, notify: !edit.b.notify },
-                        })
+                      onCheckedChange={(notify) =>
+                        setEdit({ ...edit, b: { ...edit.b, notify } })
                       }
                     />
                     Notify me
