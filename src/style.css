@@ -46,7 +46,7 @@ body {
   background: var(--bg);
   color: var(--fg);
 }
-button:not([data-slot]):not(.rdp-button_previous, .rdp-button_next),
+button:not([data-slot]):not(.rdp-button_previous, .rdp-button_next, .event),
 a,
 .logo,
 .row,
@@ -61,7 +61,7 @@ header,
   align-items: center;
   gap: 9px;
 }
-button:not([data-slot]):not(.rdp-button_previous, .rdp-button_next),
+button:not([data-slot]):not(.rdp-button_previous, .rdp-button_next, .event),
 a {
   cursor: pointer;
   border-radius: 9px;
@@ -70,7 +70,7 @@ a {
   padding: 9px 13px;
   transition: background 0.12s;
 }
-button:not([data-slot]):hover,
+button:not([data-slot], .event):hover,
 a:hover {
   background: var(--hover);
 }
@@ -1087,4 +1087,98 @@ button[data-slot="switch"][data-state="unchecked"] {
   background: var(--ink);
   border-radius: 3px;
   opacity: 0.85;
+}
+.calendar-panel {
+  min-width: 0;
+}
+.touch-tools {
+  display: none;
+}
+@media (any-pointer: coarse) {
+  .touch-tools {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 44px;
+    color: var(--muted);
+    font-size: 12px;
+    padding-bottom: 7px;
+  }
+  .touch-tools span {
+    flex: 1;
+  }
+  .touch-tools button {
+    padding: 8px 11px;
+    background: var(--select);
+    color: var(--accent);
+  }
+  .event {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+  }
+}
+.event[data-selected] {
+  touch-action: none;
+  overflow: visible;
+  outline: 2px solid var(--ink);
+  z-index: 6;
+}
+.event[data-selected] :is(.resize-top, i),
+.event[data-selected] .touch-grip {
+  position: absolute;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  touch-action: none;
+}
+.event[data-selected] .resize-top {
+  left: 0;
+  right: auto;
+  top: -17px;
+}
+.event[data-selected] i {
+  left: auto;
+  right: 0;
+  bottom: -17px;
+}
+.event[data-selected] :is(.resize-top, i)::after {
+  content: "";
+  position: static;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 2px solid var(--surface);
+  background: var(--ink);
+  box-shadow: 0 1px 5px #0005;
+}
+.event[data-selected] .touch-grip {
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  cursor: grab;
+}
+/* Keep the centre available for dragging even on a short block. */
+.event[data-selected] .touch-grip::after {
+  content: "";
+  width: 20px;
+  height: 7px;
+  position: absolute;
+  top: calc(50% + 22px);
+  border-block: 2px solid var(--ink);
+  border-radius: 1px;
+}
+.event[data-selected].compact .touch-grip::after {
+  display: none;
+}
+.event[data-selected]:not(.compact) {
+  padding-bottom: 10px;
+}
+.event[data-selected] b,
+.event[data-selected] small {
+  pointer-events: none;
+}
+.event[data-selected][data-preview] .touch-grip::after {
+  display: none;
 }

@@ -90,6 +90,9 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
     [busy, wait] = useState(false);
   const [cat, setCat] = useState({ name: "", color: blue, id: "" });
   const [snooze, delay] = useState(0);
+  const [selected, selectBlock] = useState<string>();
+  const [touchStep, setTouchStep] = useState(15);
+  const touchInput = useRef(false);
   const [compare, toggle] = useState(false);
   const [prompt, promptAt] = useState(0);
   const today = dateKey(now),
@@ -98,6 +101,7 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
     week = monday(day);
   const dates = days.map((_, i) => shift(week, i)),
     isRoutine = tab === "routine";
+  useEffect(() => selectBlock(undefined), [tab, day, compare]);
   const previewRef = useRef<HTMLOutputElement>(null);
   const timeRef = useRef<HTMLDivElement>(null);
   async function api(
@@ -197,6 +201,7 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
       if (!parsed.success) throw Error(parsed.error.issues[0].message);
       const r = await api("state", "PUT", copy, rev);
       qc.setQueryData([uuid], r);
+      selectBlock(undefined);
       setEdit(undefined);
       return true;
     } catch (e: any) {
@@ -281,7 +286,13 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
     b: Block,
     log: boolean,
   ) {
-    if (e.button !== 0 || e.pointerType === "touch") return;
+    const touch = e.pointerType === "touch";
+    if (e.button !== 0 || !e.isPrimary || busy) return;
+    if (touch) {
+      if (!e.currentTarget.dataset.selected) return;
+      // Only a selected block captures touch. Other swipes scroll normally.
+      e.preventDefault();
+    }
     const handle: HTMLButtonElement = e.currentTarget;
     const list = blocks(d, log);
     const top = (e.target as HTMLElement).classList.contains("resize-top");
@@ -308,6 +319,28 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
     const preview = previewRef.current!;
     const scroller = timeRef.current!;
     const initialScroll = scroller.scrollTop;
+    const initialLeft = scroller.scrollLeft;
+    const width = el.parentElement!.getBoundingClientRect().width;
+    let moving = false,
+      frame = 0;
+    const autoScroll = () => {
+      if (signal.aborted || !el.isConnected) return;
+      const rect = scroller.getBoundingClientRect();
+      const speed = (v: number, lo: number, hi: number) =>
+        v < lo + 32
+          ? -Math.min(7, (lo + 32 - v) / 5)
+          : v > hi - 32
+            ? Math.min(7, (v - hi + 32) / 5)
+            : 0;
+      const bottom = Math.min(rect.bottom, window.innerHeight - 78);
+      scroller.scrollBy(
+        resize || compare || tab === "today" || log
+          ? 0
+          : speed(lastX, rect.left, rect.right),
+        speed(lastY, Math.max(0, rect.top + 50), bottom),
+      );
+      frame = requestAnimationFrame(autoScroll);
+    };
     const initialHeight = el.style.height;
     const durationLabel = el.querySelector("small");
     const initialLabel = durationLabel?.textContent;
@@ -324,7 +357,7 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
         finish(false);
         return;
       }
-      const step = ctrl ? 1 : shiftKey ? 5 : 15;
+      const step = touch ? touchStep : ctrl ? 1 : shiftKey ? 5 : 15;
       const minutes = (lastY - y + scroller.scrollTop - initialScroll) / 1.25;
       diff = Math.round(minutes / step) * step;
       dx =
@@ -334,7 +367,9 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
               6 - dates.indexOf(d),
               Math.max(
                 -dates.indexOf(d),
-                Math.round((lastX - x) / el.offsetWidth),
+                Math.round(
+                  (lastX - x + scroller.scrollLeft - initialLeft) / width,
+                ),
               ),
             );
       diff = freeTop
@@ -350,8 +385,8 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
       const range = clock(start) + "–" + clock(end);
       el.style.transform =
         "translate(" +
-        dx * 100 +
-        "%," +
+        dx * width +
+        "px," +
         (resize && !freeTop ? 0 : diff * 1.25) +
         "px)";
       el.style.height = (end - start) * 1.25 + "px";
@@ -390,9 +425,12 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
           6,
           Math.min(left, window.innerWidth - preview.offsetWidth - 6),
         ) + "px";
-      const top =
-        (freeTop ? rect.top : rect.bottom) -
-        (left < 6 ? preview.offsetHeight + 10 : preview.offsetHeight / 2);
+      const top = touch
+        ? lastY > preview.offsetHeight + 80
+          ? lastY - preview.offsetHeight - 60
+          : lastY + 54
+        : (freeTop ? rect.top : rect.bottom) -
+          (left < 6 ? preview.offsetHeight + 10 : preview.offsetHeight / 2);
       preview.style.top =
         Math.max(
           6,
@@ -400,6 +438,8 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
         ) + "px";
     };
     function finish(apply: boolean) {
+      if (signal.aborted) return;
+      cancelAnimationFrame(frame);
       events.abort();
       preview.hidden = true;
       delete el.dataset.preview;
@@ -416,7 +456,7 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
       }
       if (handle.hasPointerCapture(e.pointerId))
         handle.releasePointerCapture(e.pointerId);
-      if (!apply || diff || dx) {
+      if (!apply || diff || dx || (touch && (moving || resize))) {
         handle.dataset.drag = "1";
         setTimeout(() => delete handle.dataset.drag, 120);
       }
@@ -470,6 +510,12 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
     handle.addEventListener(
       "pointermove",
       (ev) => {
+        if (ev.pointerId !== e.pointerId) return;
+        if (touch && !moving) {
+          if (Math.hypot(ev.clientX - x, ev.clientY - y) < 4) return;
+          moving = true;
+          frame = requestAnimationFrame(autoScroll);
+        }
         lastX = ev.clientX;
         lastY = ev.clientY;
         ctrl = ev.ctrlKey;
@@ -616,139 +662,193 @@ export function Planner({ uuid, tab }: { uuid: string; tab: string }) {
         : [{ d, log: false }],
     );
     return (
-      <div ref={timeRef} className="scroll">
-        <div
-          className="calendar"
-          style={{
-            gridTemplateColumns:
-              "54px repeat(" +
-              columns.length +
-              ",minmax(" +
-              (ds.length > 1 ? 118 : 106) +
-              "px,1fr))",
-          }}
-        >
-          <div className="calhead">Lisbon</div>
-          {columns.map(({ d, log }) => (
-            <div
-              key={d + log}
-              className={
-                "calhead " + (d === today && !isRoutine ? "highlight" : "")
-              }
-            >
-              {both
-                ? log
-                  ? "Actual"
-                  : "Planned"
-                : isRoutine
-                  ? weekday(d)
-                  : nice(d, "EEE d")}
-              {!isRoutine && !log && s.overrides[d] && (
-                <button
-                  title="Restore default"
-                  aria-label="Restore default"
-                  onClick={() =>
-                    confirm("Restore the default for " + d + "?") &&
-                    save((n) => {
-                      delete n.overrides[d];
-                    })
-                  }
-                >
-                  <RotateCcw />
-                </button>
-              )}
+      <div className="calendar-panel">
+        <div className="touch-tools">
+          {selected ? (
+            <>
+              <span>Drag block or dots</span>
               <button
-                disabled={log && from(d) === 1440}
-                aria-label={"Add " + d + (log ? " actual" : "")}
-                onClick={() => open(d, undefined, undefined, log)}
+                type="button"
+                onClick={() =>
+                  setTouchStep((v) => (v === 15 ? 5 : v === 5 ? 1 : 15))
+                }
+                aria-label="Change snap interval"
               >
-                <Plus />
+                {touchStep} min
               </button>
+              <button type="button" onClick={() => selectBlock(undefined)}>
+                Done
+              </button>
+            </>
+          ) : (
+            <span>
+              Tap to select, then drag to move or resize. Tap twice to edit.
+            </span>
+          )}
+        </div>
+        <div ref={timeRef} className="scroll">
+          <div
+            className="calendar"
+            style={{
+              gridTemplateColumns:
+                "54px repeat(" +
+                columns.length +
+                ",minmax(" +
+                (ds.length > 1 ? 118 : 106) +
+                "px,1fr))",
+            }}
+          >
+            <div className="calhead">Lisbon</div>
+            {columns.map(({ d, log }) => (
+              <div
+                key={d + log}
+                className={
+                  "calhead " + (d === today && !isRoutine ? "highlight" : "")
+                }
+              >
+                {both
+                  ? log
+                    ? "Actual"
+                    : "Planned"
+                  : isRoutine
+                    ? weekday(d)
+                    : nice(d, "EEE d")}
+                {!isRoutine && !log && s.overrides[d] && (
+                  <button
+                    title="Restore default"
+                    aria-label="Restore default"
+                    onClick={() =>
+                      confirm("Restore the default for " + d + "?") &&
+                      save((n) => {
+                        delete n.overrides[d];
+                      })
+                    }
+                  >
+                    <RotateCcw />
+                  </button>
+                )}
+                <button
+                  disabled={log && from(d) === 1440}
+                  aria-label={"Add " + d + (log ? " actual" : "")}
+                  onClick={() => open(d, undefined, undefined, log)}
+                >
+                  <Plus />
+                </button>
+              </div>
+            ))}
+            <div className="scale">
+              {Array.from({ length: 24 }, (_, i) => (
+                <span key={i}>{clock(i * 60)}</span>
+              ))}
             </div>
-          ))}
-          <div className="scale">
-            {Array.from({ length: 24 }, (_, i) => (
-              <span key={i}>{clock(i * 60)}</span>
+            {columns.map(({ d, log }) => (
+              <div
+                key={d + log}
+                className="lane"
+                onClick={(e) =>
+                  selected
+                    ? selectBlock(undefined)
+                    : open(
+                        d,
+                        Math.min(
+                          1425,
+                          Math.floor(
+                            (e.clientY -
+                              e.currentTarget.getBoundingClientRect().top) /
+                              18.75,
+                          ) * 15,
+                        ),
+                        undefined,
+                        log,
+                      )
+                }
+              >
+                {(log ? actual(s, d, until(d), from(d)) : blocks(d)).map(
+                  (a) => {
+                    const b = log
+                      ? s.actual[d]?.find(
+                          (x) => x.start === a.start && x.id === a.id,
+                        )
+                      : a;
+                    const selectionKey = JSON.stringify([d, log, a.id]);
+                    const active = !!b && selected === selectionKey;
+                    return activityMenu(
+                      <button
+                        data-selected={active ? "true" : undefined}
+                        style={{
+                          ...tint(a),
+                          top: a.start * 1.25,
+                          height: (a.end - a.start) * 1.25,
+                        }}
+                        className={
+                          "event " +
+                          (a.end - a.start < 55 || log ? "compact " : "") +
+                          (log ? a.status || "assumed" : "")
+                        }
+                        title={
+                          clock(a.start) +
+                          "–" +
+                          clock(a.end) +
+                          " " +
+                          a.title +
+                          (log ? " · " + (a.status || "assumed") : "")
+                        }
+                        onPointerDown={(e) => {
+                          touchInput.current = e.pointerType === "touch";
+                          if (b) drag(e, d, b, log);
+                        }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (e.currentTarget.dataset.drag) return;
+                          if (
+                            b &&
+                            touchInput.current &&
+                            e.detail !== 0 &&
+                            !active
+                          ) {
+                            selectBlock(selectionKey);
+                            return;
+                          }
+                          selectBlock(undefined);
+                          if (b) open(d, 0, b, log);
+                          else
+                            setEdit({
+                              d,
+                              b: { ...a, id: uid(), status: "confirmed" },
+                              log: true,
+                            });
+                        }}
+                      >
+                        <b>{a.title}</b>
+                        {a.end - a.start >= 34 && (
+                          <small>
+                            {clock(a.start)} – {clock(a.end)}
+                          </small>
+                        )}
+                        {log && a.end - a.start > 50 && (
+                          <small>{a.status || "assumed"}</small>
+                        )}
+                        {b && (
+                          <span className="resize-top" aria-hidden="true" />
+                        )}
+                        <i />
+                        {active && (
+                          <span className="touch-grip" aria-hidden="true" />
+                        )}
+                      </button>,
+                      d,
+                      a,
+                      b,
+                      log,
+                    );
+                  },
+                )}
+                {d === today && !isRoutine && (
+                  <div className="nowline" style={{ top: min * 1.25 }} />
+                )}
+              </div>
             ))}
           </div>
-          {columns.map(({ d, log }) => (
-            <div
-              key={d + log}
-              className="lane"
-              onClick={(e) =>
-                open(
-                  d,
-                  Math.min(
-                    1425,
-                    Math.floor(
-                      (e.clientY -
-                        e.currentTarget.getBoundingClientRect().top) /
-                        18.75,
-                    ) * 15,
-                  ),
-                  undefined,
-                  log,
-                )
-              }
-            >
-              {(log ? actual(s, d, until(d), from(d)) : blocks(d)).map((a) => {
-                const b = log
-                  ? s.actual[d]?.find(
-                      (x) => x.start === a.start && x.id === a.id,
-                    )
-                  : a;
-                return activityMenu(
-                  <button
-                    style={{
-                      ...tint(a),
-                      top: a.start * 1.25,
-                      height: (a.end - a.start) * 1.25,
-                    }}
-                    className={"event " + (log ? a.status || "assumed" : "")}
-                    title={
-                      clock(a.start) +
-                      "–" +
-                      clock(a.end) +
-                      " " +
-                      a.title +
-                      (log ? " · " + (a.status || "assumed") : "")
-                    }
-                    onPointerDown={(e) => b && drag(e, d, b, log)}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (e.currentTarget.dataset.drag) return;
-                      if (b) open(d, 0, b, log);
-                      else
-                        setEdit({
-                          d,
-                          b: { ...a, id: uid(), status: "confirmed" },
-                          log: true,
-                        });
-                    }}
-                  >
-                    <b>{a.title}</b>
-                    {a.end - a.start >= 34 && (
-                      <small>
-                        {clock(a.start)} – {clock(a.end)}
-                      </small>
-                    )}
-                    {log && a.end - a.start > 50 && (
-                      <small>{a.status || "assumed"}</small>
-                    )}
-                    {b && <span className="resize-top" aria-hidden="true" />}
-                    <i />
-                  </button>,
-                  d,
-                  a,
-                  b,
-                  log,
-                );
-              })}
-              {d === today && !isRoutine && (
-                <div className="nowline" style={{ top: min * 1.25 }} />
-              )}
-            </div>
-          ))}
         </div>
       </div>
     );
